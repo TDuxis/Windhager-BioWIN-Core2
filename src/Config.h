@@ -5,7 +5,12 @@ constexpr bool ENABLE_TX=false;
 constexpr bool AUTO_CLOCK=false; // group-wide clock update, opt in only after testing
 constexpr int CLOCK_READ_INDEX=0x04; // PMX150 nvoTime, validate BWE100
 constexpr unsigned BOILER_NODE=60, SOURCE_NODE=126, DOMAIN=0x54;
+// Define WIFI_SSID and WIFI_PASSWORD in the local include/WiFiCredentials.h.
+#if __has_include("WiFiCredentials.h")
+#include "WiFiCredentials.h"
+#else
 constexpr char WIFI_SSID[]="", WIFI_PASSWORD[]="";
+#endif
 constexpr char MQTT_HOST[]="", MQTT_USER[]="", MQTT_PASSWORD[]="";
 constexpr int MQTT_PORT=1883;
 constexpr char MQTT_BASE[]="biowin";
