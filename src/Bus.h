@@ -8,7 +8,7 @@
 class Bus {
  RingbufHandle_t rb=nullptr; bool ready=false; volatile uint32_t lastEdge=0;
  static Bus* instance;
- static void IRAM_ATTR edge(){instance->lastEdge=micros();}
+ static void edge();
 public:
  uint32_t good=0,bad=0,txCount=0;
  bool begin(){pinMode(RX_PIN,INPUT);if(ENABLE_TX){digitalWrite(DIR_PIN,LOW);pinMode(DIR_PIN,OUTPUT);digitalWrite(DIR_PIN,LOW);pinMode(TX_PIN,OUTPUT);digitalWrite(TX_PIN,LOW);}
@@ -27,3 +27,6 @@ public:
  for(size_t i=0;i<bytes/sizeof(*items);i++){pulse(items[i].duration0);pulse(items[i].duration1);}vRingbufferReturnItem(rb,items);
  if(!sync||invalid)return;size_t n=bits/8;bool ok=bits%8==0&&lon::valid(data,n);if(!ok&&bits%8==7){size_t idx=bits/8;data[idx]&=0xfe;if(lon::valid(data,n+1)){n++;ok=true;}else{data[idx]|=1;if(lon::valid(data,n+1)){n++;ok=true;}}}if(ok){good++;callback(data,n);}else bad++;}
 };
+
+// Out-of-line ISR avoids Xtensa COMDAT literal relocation in IRAM.
+void IRAM_ATTR Bus::edge(){instance->lastEdge=micros();}
