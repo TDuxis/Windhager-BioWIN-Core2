@@ -1,5 +1,14 @@
 #include <M5Unified.h>
 #include <WiFi.h>
+#include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
+#if __has_include("OTACredentials.h")
+#include "OTACredentials.h"
+#else
+constexpr char OTA_PASSWORD[] = "";
+#endif
+constexpr char OTA_HOSTNAME[] = "biowin-core2";
+bool otaStarted = false;
 #include <PubSubClient.h>
 #include <LittleFS.h>
 #include <time.h>
@@ -85,7 +94,31 @@ void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeo
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
 void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageOK=LittleFS.begin(false);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
+void otaLoop() {
+  if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
+  if (!otaStarted) {
+    if (!esp_ota_get_next_update_partition(nullptr)) {
+      static bool warned = false;
+      if (!warned) { Serial.println("OTA disabled: no update partition"); warned = true; }
+      return;
+    }
+    ArduinoOTA.setHostname(OTA_HOSTNAME);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.onStart([]() {
+      if (ArduinoOTA.getCommand() == U_FLASH) save();
+      Serial.println("OTA start");
+    });
+    ArduinoOTA.onEnd([]() { Serial.println("OTA complete"); });
+    ArduinoOTA.onError([](ota_error_t error) { Serial.printf("OTA error: %u\n", unsigned(error)); });
+    ArduinoOTA.begin();
+    otaStarted = true;
+    Serial.printf("OTA ready: %s (%s)\n", OTA_HOSTNAME, WiFi.localIP().toString().c_str());
+  }
+  ArduinoOTA.handle();
+}
+
 void loop() {
+  otaLoop();
   M5.update();
   doBus();
   sample();
