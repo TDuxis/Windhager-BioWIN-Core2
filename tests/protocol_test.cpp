@@ -1,0 +1,6 @@
+#include "../src/Protocol.h"
+#include "../src/Errors.h"
+#include <cassert>
+#include <cstdio>
+void addCRC(uint8_t*p,size_t n){auto c=lon::crc(p,n);p[n]=c>>8;p[n+1]=c;}
+int main(){assert(lon::crc((const uint8_t*)"123456789",9)==0xd64e);uint8_t p[32];assert(lon::fetch(p,60,127,0x54,7,13)==10);const uint8_t expected[]={1,0x19,1,0xff,1,0xbc,0x54,0x0d,0x73,7};assert(!memcmp(p,expected,10));assert(lon::clock(p,126,0x54,2,2026,12,3,19,16,30)==15);const uint8_t clockExpected[]={1,0x35,1,0xfe,2,0x54,0x81,0,7,0xea,12,3,19,16,30};assert(!memcmp(p,clockExpected,15));uint8_t reply[]={1,0x19,1,0xbc,1,0xfe,0x54,0x23,0x33,7,0,171,0,0};addCRC(reply,12);lon::Message m;assert(lon::parse(reply,sizeof reply,m)&&m.source==60&&m.destination==126&&m.transaction==3&&m.key==7&&m.len==2&&lon::be(m.data)==171);reply[10]^=1;assert(!lon::parse(reply,sizeof reply,m));uint8_t broadcast[]={1,0x35,1,0xbc,0,0x54,0x81,0x10,0x1c,0x20,0,0};addCRC(broadcast,10);assert(lon::parse(broadcast,sizeof broadcast,m)&&m.broadcast&&m.key==0x110&&lon::be(m.data)==7200);assert(errorInfo(171)&&!errorInfo(65534));for(auto &a:errors)for(auto &b:errors)if(&a!=&b)assert(a.code!=b.code);printf("Protocol tests passed; %zu error entries\n",sizeof errors/sizeof *errors);}
