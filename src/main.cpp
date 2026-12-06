@@ -1,4 +1,7 @@
 #include <M5Unified.h>
+#ifndef BIOWIN_SW_VERSION
+#define BIOWIN_SW_VERSION "unknown"
+#endif
 #include <WiFi.h>
 #include <ArduinoOTA.h>
 #include <esp_ota_ops.h>
@@ -54,7 +57,8 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
   } else {
     textAt(d,8,136,"WiFi: ej ansluten",UI_ORANGE);
   }
-  d.fillRoundRect(5,146,310,42,5,UI_PANEL);textAt(d,15,159,"Synka klocka (grupp 0-2)",UI_WHITE,1);}
+  snprintf(b,sizeof b,"SW: %s  Build: %s",BIOWIN_SW_VERSION,__DATE__);textAt(d,8,152,b,UI_WHITE);
+  d.fillRoundRect(5,170,310,36,5,UI_PANEL);textAt(d,15,183,"Synka klocka (grupp 0-2)",UI_WHITE,1);}
  const char* tabs[]={"Oversikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
 void updateDisplay() {
   auto &display = M5.Display;
@@ -144,7 +148,7 @@ void loop() {
     } else if (page == 1) {
       if (touch.x < 160) scroll = max(0, scroll - 3);
       else scroll = min(max(0, (int)alarmCount - 1), scroll + 3);
-    } else if (page == 2 && touch.y >= 146 && touch.y < 188 && ENABLE_TX && nowEpoch()) {
+    } else if (page == 2 && touch.y >= 170 && touch.y < 206 && ENABLE_TX && nowEpoch()) {
       syncRequested = true;
     }
   }
