@@ -22,6 +22,7 @@ bool otaStarted = false;
 #include "Bus.h"
 #include "Errors.h"
 Bus bus;Bus* Bus::instance=nullptr;
+biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh()const{return isfinite(v)&&uint32_t(millis()-ms)<30000;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
@@ -30,13 +31,55 @@ struct Alarm{uint16_t code;uint32_t start,end;};Alarm alarms[64]={};unsigned ala
 uint32_t clockSent=0;int clockGroup=-1;bool syncRequested=false,clockVerified=false;time_t boilerTime=0;uint32_t boilerTimeAt=0;int lastAutoDay=-1;
 uint32_t nowEpoch(){time_t t=time(nullptr);return t>1700000000?t:0;}
 void alarmUpdate(uint16_t c){fault.set(c);if(current==c)return;uint32_t t=nowEpoch();if(current>0&&alarmCount){auto &a=alarms[(alarmHead+63)%64];if(a.code==current&&!a.end)a.end=t?t:1;}current=c;if(c){alarms[alarmHead]={c,t,0};alarmHead=(alarmHead+1)%64;if(alarmCount<64)alarmCount++;}dirty=true;}
-void decodeClock(const uint8_t*d,size_t n){if(n!=7)return;tm t={};t.tm_year=lon::be(d)-1900;t.tm_mon=d[2]-1;t.tm_mday=d[3];t.tm_hour=d[4];t.tm_min=d[5];t.tm_sec=d[6];t.tm_isdst=-1;if(t.tm_year<120||t.tm_year>200||d[2]<1||d[2]>12||d[3]<1||d[3]>31||d[4]>23||d[5]>59||d[6]>59)return;boilerTime=mktime(&t);boilerTimeAt=millis();if(clockSent&&nowEpoch()&&labs((long)(boilerTime-time(nullptr)))<=5)clockVerified=true;}
+void updateBoilerClock(const uint8_t* d){tm t={};t.tm_year=lon::be(d)-1900;t.tm_mon=d[2]-1;t.tm_mday=d[3];t.tm_hour=d[4];t.tm_min=d[5];t.tm_sec=d[6];t.tm_isdst=-1;time_t reading=mktime(&t);if(reading==time_t(-1))return;boilerTime=reading;boilerTimeAt=millis();if(clockSent&&nowEpoch()&&labs((long)(boilerTime-time(nullptr)))<=5)clockVerified=true;}
 uint32_t lastValidLonAt=0;
 bool validLonSeen=false;
 constexpr uint32_t LON_ACTIVITY_TIMEOUT_MS=30000;
 bool lonActive(){return validLonSeen && uint32_t(millis()-lastValidLonAt)<LON_ACTIVITY_TIMEOUT_MS;}
-void receive(const uint8_t*p,size_t n){lastValidLonAt=millis();validLonSeen=true;lon::Message m;if(!lon::parse(p,n,m)||m.domain!=DOMAIN||m.source!=BOILER_NODE)return;const uint8_t*d=m.data;size_t z=m.len;uint16_t key=m.key;if(!m.broadcast){if(m.destination!=SOURCE_NODE||!pending||m.transaction!=expectedTrans||key!=expectedIndex)return;pending=false;}if(m.broadcast){if(key==0x101&&z==2)alarmUpdate(lon::be(d)==0xffff?0:lon::be(d));if(key==0x110&&z==2&&lon::be(d)!=0x7fff)water.set((int16_t)lon::be(d)/100.f);/* A broadcast set-time is not proof of internal clock state. */return;}
- if(CLOCK_READ_INDEX>=0&&key==CLOCK_READ_INDEX){decodeClock(d,z);return;}switch(key){case 7:if(z==2)alarmUpdate(lon::be(d)==0xffff?0:lon::be(d));break;case 0x10:if(z>=4){snprintf(state,sizeof state,"Status %c%c %u",isPrintable(d[0])?d[0]:'?',isPrintable(d[1])?d[1]:'?',d[3]);stateAt=millis();stateSeen=true;}break;case 0x25:if(z==1&&d[0]<=200)power.set(d[0]/2.f);break;case 0x1b:if(z==2&&lon::be(d)!=0xffff)feed.set(lon::be(d)/10.f);break;case 0x31:if(z==2&&lon::be(d)!=0x7fff)flue.set(lon::be(d)/10.f-273.15f);break;}}
+void updateStatus(const biowin::Reading& reading, uint32_t now) {
+    const uint8_t* data = reading.data;
+    if (reading.displayState) {
+        snprintf(state, sizeof state, "Status %c%c %u", isPrintable(data[0]) ? data[0] : '?',
+                 isPrintable(data[1]) ? data[1] : '?', unsigned(data[3]));
+    } else {
+        strcpy(state, "Status ");
+        const size_t shown = reading.len < 5 ? reading.len : 5;
+        for (size_t i = 0; i < shown; ++i) {
+            snprintf(state + 7 + 2 * i, sizeof state - 7 - 2 * i, "%02X", unsigned(data[i]));
+        }
+        if (reading.len > shown) strcat(state, "...");
+    }
+    stateAt = now;
+    stateSeen = true;
+}
+
+void receive(const uint8_t* frame, size_t length) {
+    const uint32_t now = millis();
+    lastValidLonAt = now; // Bus::poll calls receive only for CRC-valid frames.
+    validLonSeen = true;
+    lon::Message message;
+    if (!lon::parse(frame, length, message)) return;
+
+    // This state only schedules our next optional read.
+    if (pending && message.kind == lon::Kind::FetchReply && message.domain == DOMAIN &&
+        message.source == BOILER_NODE && message.sourceSubnet == BOILER_SUBNET &&
+        message.unicast && message.destination == SOURCE_NODE && message.destinationSubnet == 1 &&
+        message.transaction == expectedTrans && message.key == expectedIndex) pending = false;
+
+    biowin::Reading reading;
+    if (!boiler.observe(message, now, reading)) return;
+    using biowin::Signal;
+    switch (reading.signal) {
+        case Signal::Water: water.set(reading.value); break;
+        case Signal::Flue: flue.set(reading.value); break;
+        case Signal::Power: power.set(reading.value); break;
+        case Signal::Feed: feed.set(reading.value); break;
+        case Signal::Fault: alarmUpdate(uint16_t(reading.value)); break;
+        case Signal::State: updateStatus(reading, now); break;
+        case Signal::Clock: updateBoilerClock(reading.data); break;
+        case Signal::Count: break;
+    }
+}
 struct StoreHeader{uint32_t magic,head,count;int32_t active;};
 bool loadFile(const char*path){File f=LittleFS.open(path,"r");if(!f||f.size()!=sizeof(StoreHeader)+sizeof minutes+sizeof alarms)return false;StoreHeader h;if(f.read((uint8_t*)&h,sizeof h)!=sizeof h||h.magic!=0x42495731||h.head>=64||h.count>64)return false;if(f.read((uint8_t*)minutes,sizeof minutes)!=sizeof minutes||f.read((uint8_t*)alarms,sizeof alarms)!=sizeof alarms)return false;alarmHead=h.head;alarmCount=h.count;current=h.active;return true;}
 void save(){lastSave=millis();dirty=false;if(!storageOK)return;File f=LittleFS.open("/state.tmp","w");if(!f)return;StoreHeader h={0x42495731,alarmHead,alarmCount,current};bool ok=f.write((uint8_t*)&h,sizeof h)==sizeof h&&f.write((uint8_t*)minutes,sizeof minutes)==sizeof minutes&&f.write((uint8_t*)alarms,sizeof alarms)==sizeof alarms;f.close();if(ok){LittleFS.remove("/state.bak");if(LittleFS.exists("/state.bin"))LittleFS.rename("/state.bin","/state.bak");LittleFS.rename("/state.tmp","/state.bin");}}
@@ -44,7 +87,7 @@ void sample(){uint32_t ms=millis();if(uint32_t(ms-lastSample)<1000)return;uint32
 float total(unsigned &coverage){coverage=0;float kg=0;uint32_t t=nowEpoch();if(!t)return NAN;uint32_t id=t/60;for(auto &b:minutes)if(b.id<=id&&id-b.id<1440){kg+=b.kg;coverage+=b.sec;}return kg;}
 void doBus(){bus.poll(receive);uint32_t ms=millis();if(!ENABLE_TX||!busOK)return;if(pending&&ms-requestAt>400)pending=false;if(pending||ms-lastPoll<500)return;uint8_t p[24];if(syncRequested&&clockGroup<0){clockGroup=0;syncRequested=false;clockVerified=false;}
  if(clockGroup>=0){time_t t=time(nullptr);if(!nowEpoch()){clockGroup=-1;return;}tm lt;localtime_r(&t,&lt);size_t n=lon::clock(p,SOURCE_NODE,DOMAIN,clockGroup,lt.tm_year+1900,lt.tm_mon+1,lt.tm_mday,lt.tm_hour,lt.tm_min,lt.tm_sec);if(bus.send(p,n)){lastPoll=ms;if(++clockGroup==3){clockGroup=-1;clockSent=ms;}}return;}
- const uint8_t indices[]={7,0x10,0x25,0x1b,0x31};unsigned count=sizeof indices+(CLOCK_READ_INDEX>=0?1:0);uint8_t idx=pollIndex<sizeof indices?indices[pollIndex]:uint8_t(CLOCK_READ_INDEX);size_t n=lon::fetch(p,BOILER_NODE,SOURCE_NODE,DOMAIN,idx,transaction);if(bus.send(p,n)){pending=true;expectedIndex=idx;expectedTrans=transaction;requestAt=ms;transaction=(transaction+1)&7;pollIndex=(pollIndex+1)%count;lastPoll=ms;}}
+ const uint8_t idx=boiler.pollIndex(biowin::Signal(pollIndex));if(!idx)return;size_t n=lon::fetch(p,BOILER_NODE,SOURCE_NODE,DOMAIN,idx,transaction,BOILER_SUBNET);if(bus.send(p,n)){pending=true;expectedIndex=idx;expectedTrans=transaction;requestAt=ms;transaction=(transaction+1)&7;pollIndex=(pollIndex+1)%unsigned(biowin::Signal::Count);lastPoll=ms;}}
 void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int size=1){d.setTextSize(size);d.setTextColor(c);d.setCursor(x,y);d.print(s);}
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
 void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
