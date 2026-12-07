@@ -20,7 +20,7 @@ Pelletsförbrukning senaste 24 h beräknas som tidigare från färska matningsv�
 
 ## NV-index per firmware
 
-Indexen nedan kommer från Windhagers XIF-tabeller i LonScan 0.4.2. `BOILER_PROFILE=Auto` väljer tabell när ett `Query ID`-svar från pannans LON-adress bär ett känt program-ID. Ett känt program-ID kan också användas för att välja motsvarande profil i `Config.h`. Vid okänd firmware fungerar de kända selector- och DAP-mappningarna. En observerad konfigurationsläsning kan då även knyta pannans egna index till de två kända selectorvärdena.
+Indexen nedan kommer från Windhagers XIF-tabeller i LonScan 0.4.2. Projektet har `BOILER_PROFILE=BioWin322` eftersom pannans styrkort kör 3.22. Den separata InfoWIN-displayen kör 2.50, samma kombination som i de publicerade DAP-inspelningarna. Med `BioWin322` går det att tolka pannans NV-index direkt vid start. För en annan panna kan profilen väljas i `Config.h`. Läget `Auto` väljer tabell när ett `Query ID`-svar från pannans LON-adress bär ett känt program-ID. Vid okänd firmware fungerar de kända selector- och DAP-mappningarna. En observerad konfigurationsläsning kan då även knyta pannans egna index till de två kända selectorvärdena.
 
 | Firmware | Program-ID | Panna | Rökgas | Effekt | Matning | Larm | Status | Klocka |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ Indexen nedan kommer från Windhagers XIF-tabeller i LonScan 0.4.2. `BOILER_PROF
 
 Alla index i tabellen är hexadecimala. PMX 2.70 använder `38` för `RG_nvoTemp` i XIF-tabellen. MESWiFi behandlar `31` som rökgas på sin installation, medan XIF-tabellen för PMX 2.70 namnger `31` som `NIC_nvoAvgVal`. Därför används bara `38` i den identifierade PMX 2.70-profilen. Forumets uppgift om `0x17` för effekt räcker för att styrka indexet ihop med XIF-tabellen. En selector måste beläggas med ett NV-telegram eller en bindning. LonScan visar om posten är bunden och kan visa det omräknade indexet i selectorfältet för obundna variabler.
 
-Driftstatusens `UNVT` saknar en verifierad kodtabell för BioWIN-profilerna. Displayen visar mottagen råkod i hex. Pannans rapporterade version måste bekräftas med program-ID. LonScans `B-PLM + V 2.40` har program-ID `9001001C020A0536` och är en separat enhetstyp. Värden som aldrig förekommer på den avlyssnade bussen, eller vars mappning är okänd, visas som okända efter den ordinarie giltighetstiden. Bindningar lärs om från bussens konfigurationssvar efter omstart.
+Driftstatusens `UNVT` saknar en verifierad kodtabell för BioWIN-profilerna. Displayen visar mottagen råkod i hex. LonScans `B-PLM + V 2.40` har program-ID `9001001C020A0536` och är en separat enhetstyp. Värden som aldrig förekommer på den avlyssnade bussen, eller vars mappning är okänd, visas som okända efter den ordinarie giltighetstiden. Bindningar lärs om från bussens konfigurationssvar efter omstart.
 
 ## Källor och test
 

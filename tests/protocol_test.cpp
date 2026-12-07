@@ -145,6 +145,14 @@ void testIndexedAndLearnedValues() {
     pmx.expect(session(60, 90, 0x23, {0x33, 0x38, 0x0e, 0x3f}), Signal::Flue, 91.55f);
 }
 
+void testConfiguredBioWinBeforeDeviceId() {
+    Receiver receiver(BOILER_PROFILE);
+    receiver.expect(session(60, 90, 0x23, {0x33, 0x17, 80}), Signal::Power, 40);
+    receiver.expect(session(60, 90, 0x23, {0x0b, 1, 0x0a, 80}), Signal::Power, 40);
+    receiver.expect(session(60, 90, 0x23, {0x33, 0x2a, 0x0e, 0x3f}), Signal::Flue, 91.55f);
+    receiver.expect(session(60, 90, 0x23, {0x0b, 1, 9, 0x0e, 0x3f}), Signal::Flue, 91.55f);
+}
+
 void testConfigCorrelation() {
     Receiver receiver(Profile::BioWin322);
     assert(!receiver.receive(session(60, 90, 0x23, {0x28, 0x42, 0x11, 0})));
@@ -194,6 +202,7 @@ int main() {
     testExistingProtocol();
     testTrafficWithoutRequests();
     testIndexedAndLearnedValues();
+    testConfiguredBioWinBeforeDeviceId();
     testConfigCorrelation();
     testMalformedAndUnrelatedTraffic();
     std::puts("LON protocol and passive BioWIN decoding tests passed");
