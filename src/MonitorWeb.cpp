@@ -22,15 +22,15 @@ esp_err_t sendJson(httpd_req_t* request, cJSON* root, bool complete) {
 }
 }
 
-bool MonitorWeb::begin(const MonitorData& snapshot) {
+bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now) {
     if (running()) return true;
     if (!lock) lock = xSemaphoreCreateMutex();
     if (!lock) return false;
-    update(snapshot);
+    update(snapshot, values, now);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.core_id = 0;
-    config.stack_size = 6144;
+    config.stack_size = 8192;
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 2;
@@ -48,9 +48,13 @@ bool MonitorWeb::begin(const MonitorData& snapshot) {
     httpd_uri_t alarms = page;
     alarms.uri = "/api/alarms";
     alarms.handler = serveAlarms;
+    httpd_uri_t parameters = page;
+    parameters.uri = "/api/parameters";
+    parameters.handler = serveParameters;
     if (httpd_register_uri_handler(server, &page) != ESP_OK ||
         httpd_register_uri_handler(server, &status) != ESP_OK ||
-        httpd_register_uri_handler(server, &alarms) != ESP_OK) {
+        httpd_register_uri_handler(server, &alarms) != ESP_OK ||
+        httpd_register_uri_handler(server, &parameters) != ESP_OK) {
         httpd_stop(server);
         server = nullptr;
         return false;
@@ -58,12 +62,19 @@ bool MonitorWeb::begin(const MonitorData& snapshot) {
     return true;
 }
 
-void MonitorWeb::update(const MonitorData& snapshot) {
+void MonitorWeb::update(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now) {
     // Drop a snapshot if the HTTP task is copying the previous one.
     if (xSemaphoreTake(lock, 0) != pdTRUE) return;
     data = snapshot;
+    parameters = values;
+    parametersAt = now;
     dataAt = xTaskGetTickCount();
     xSemaphoreGive(lock);
+}
+
+bool MonitorWeb::parameterViewActive() const {
+    const TickType_t lastRequest = parameterRequestAt.load();
+    return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(12000);
 }
 
 bool MonitorWeb::read(MonitorData& snapshot) const {
@@ -130,6 +141,41 @@ esp_err_t MonitorWeb::serveAlarms(httpd_req_t* request) {
         complete = entry && cJSON_AddStringToObject(entry, "text", text) &&
             cJSON_AddStringToObject(entry, "start", start) &&
             cJSON_AddStringToObject(entry, "end", alarm.end ? end : "") &&
+            cJSON_AddItemToArray(list, entry);
+        if (!complete) cJSON_Delete(entry);
+    }
+    return sendJson(request, list, complete);
+}
+
+esp_err_t MonitorWeb::serveParameters(httpd_req_t* request) {
+    auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
+    biowin::Parameters values;
+    uint32_t now = 0;
+    if (xSemaphoreTake(web.lock, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Parameters unavailable");
+    }
+    const TickType_t ticks = xTaskGetTickCount();
+    const bool fresh = ticks - web.dataAt < pdMS_TO_TICKS(6000);
+    if (fresh) {
+        now = web.parametersAt;
+        values = web.parameters;
+    }
+    xSemaphoreGive(web.lock);
+    if (!fresh) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Parameters unavailable");
+    web.parameterRequestAt.store(ticks);
+
+    cJSON* list = cJSON_CreateArray();
+    bool complete = list != nullptr;
+    for (unsigned i = 0; complete && i < biowin::PARAMETER_COUNT; ++i) {
+        const auto& parameter = biowin::bioWin322Parameters[i];
+        const auto& value = values.values[i];
+        cJSON* entry = cJSON_CreateObject();
+        char text[64];
+        biowin::formatParameter(text, sizeof text, parameter.type, value);
+        complete = entry && cJSON_AddNumberToObject(entry, "index", parameter.index) &&
+            cJSON_AddStringToObject(entry, "name", parameter.name) &&
+            (value.fresh(now) ? cJSON_AddStringToObject(entry, "value", text)
+                              : cJSON_AddNullToObject(entry, "value")) &&
             cJSON_AddItemToArray(list, entry);
         if (!complete) cJSON_Delete(entry);
     }

@@ -1,6 +1,8 @@
 #include "../src/Config.h"
 #include "../src/Errors.h"
 #include "../src/ActiveLon.h"
+#include "../src/BioWinParameters.h"
+#include "../src/ScreenIdle.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -291,6 +293,65 @@ void testClockSync() {
     assert(biowin::clockAgrees(beforeMidnight, sizeof beforeMidnight, midnight));
 }
 
+void testParametersAndStatus() {
+    biowin::Parameters parameters;
+    assert(parameters.nextRead(0, 0) == 0);
+    assert(parameters.nextRead(0x0c, 0) == 0x0d);
+    assert(parameters.nextRead(0x34, 0) == 0);
+    lon::Message message;
+    Frame frame = session(60, 90, 0x23, {0x33, 0, 0x12, 0x34});
+    assert(lon::parse(frame.data(), frame.size(), message));
+    parameters.observe(message, 1000);
+    assert(parameters.values[0].fresh(1500));
+    assert(parameters.nextRead(0, 1500) == 1);
+    assert(parameters.nextRead(0, 181000) == 0);
+    char text[64];
+    biowin::formatParameter(text, sizeof text, biowin::NvType::Raw, parameters.values[0]);
+    assert(!strcmp(text, "1234"));
+    assert(!strcmp(biowin::burnerState(0x0100), "Standby") && !biowin::burnerState(0x0199));
+    biowin::ParameterValue state;
+    state.length = 2;
+    state.data[0] = 1;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Standby"));
+    state.data[1] = 0xff;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "01FF"));
+
+    Listener listener(0x54, 1, 60, Profile::BioWin322);
+    biowin::ActiveLon scheduler({60, 126, 0x54, 1, 1});
+    uint8_t index = 0xff;
+    const auto fresh = [](Signal signal) { return signal != Signal::Clock; };
+    const auto send = [&](const uint8_t* d, size_t n) {
+        assert(n == 10 && d[8] == 0x73);
+        index = d[9];
+        return true;
+    };
+    const auto extra = [](unsigned next) { return int(next); };
+    scheduler.poll(1000, true, nullptr, listener, fresh, send, extra);
+    assert(index == 0x04); // A permanently missing clock reading leaves every other slot available.
+    scheduler.poll(2000, true, nullptr, listener, fresh, send, extra);
+    assert(index == 0);
+    scheduler.poll(3000, true, nullptr, listener, fresh, send, extra);
+    assert(index == 0x04);
+    scheduler.poll(4000, true, nullptr, listener, fresh, send, extra);
+    assert(index == 1);
+}
+
+void testScreenIdle() {
+    ScreenIdle screen;
+    using Event = ScreenIdle::Event;
+    screen.start(UINT32_MAX - 1000);
+    assert(screen.update(UINT32_MAX - 500, true) == Event::Pressed);
+    assert(screen.update(59498, false) == Event::None && !screen.sleeping());
+    assert(screen.update(59499, false) == Event::Sleep && screen.sleeping());
+    assert(screen.update(60000, false) == Event::None);
+    assert(screen.update(61000, true) == Event::Wake && !screen.sleeping());
+    assert(screen.update(61001, false) == Event::None);
+    assert(screen.update(62000, true) == Event::Pressed);
+    assert(screen.update(122000, false) == Event::Sleep);
+}
+
 int main() {
     testExistingProtocol();
     testTrafficWithoutRequests();
@@ -300,5 +361,7 @@ int main() {
     testMalformedAndUnrelatedTraffic();
     testActiveReads();
     testClockSync();
-    std::puts("LON protocol, passive decoding, active reads and clock sync tests passed");
+    testParametersAndStatus();
+    testScreenIdle();
+    std::puts("LON, clock, burner status, parameter scanning and display timeout tests passed");
 }

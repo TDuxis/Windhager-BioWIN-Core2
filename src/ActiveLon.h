@@ -36,7 +36,11 @@ private:
     ClockStage stage = ClockStage::Idle;
     Request pending = Request::None;
     uint8_t nextTransaction = 0, pendingTransaction = 0, pendingIndex = 0, nextSignal = 0;
+    unsigned nextExtraIndex = 0;
+    bool preferExtra = false;
     uint32_t lastSent = 0, startedAt = 0;
+
+    struct NoExtraReads { int operator()(unsigned) const { return -1; } };
 
     void expireRequest() {
         if (pending == Request::Clock) {
@@ -83,9 +87,9 @@ public:
         pending = Request::None;
     }
 
-    template<class Fresh, class Send>
+    template<class Fresh, class Send, class Extra = NoExtraReads>
     void poll(uint32_t now, bool busActive, const ClockStamp* reference, const Listener& listener,
-              Fresh fresh, Send send) {
+              Fresh fresh, Send send, Extra extra = {}) {
         if (pending != Request::None && now - lastSent >= replyTimeout) expireRequest();
         if (stage == ClockStage::Queued && reference) {
             startedAt = now;
@@ -107,29 +111,45 @@ public:
         }
 
         Request request = Request::Value;
-        uint8_t index = 0, command = 0x73;
+        int index = -1;
+        uint8_t command = 0x73;
+        bool extraRead = false;
         if (stage == ClockStage::CheckTime || stage == ClockStage::ReadBack) {
             request = Request::Clock;
             index = listener.pollIndex(Signal::Clock);
+            if (!index) return;
         } else if (stage == ClockStage::CheckBinding) {
             request = Request::Binding;
             index = clockInput;
             command = 0x68;
         } else {
-            for (unsigned i = 0; i < unsigned(Signal::Count); ++i) {
-                const Signal signal = Signal(nextSignal);
-                const uint8_t candidate = listener.pollIndex(signal);
-                nextSignal = (nextSignal + 1) % unsigned(Signal::Count);
-                if (candidate && !fresh(signal)) {
-                    index = candidate;
-                    break;
+            if (preferExtra) {
+                index = extra(nextExtraIndex);
+                extraRead = index >= 0;
+            }
+            if (index < 0) {
+                for (unsigned i = 0; i < unsigned(Signal::Count); ++i) {
+                    const Signal signal = Signal(nextSignal);
+                    const uint8_t candidate = listener.pollIndex(signal);
+                    nextSignal = (nextSignal + 1) % unsigned(Signal::Count);
+                    if (candidate && !fresh(signal)) {
+                        index = candidate;
+                        break;
+                    }
                 }
             }
+            if (index < 0 && !preferExtra) {
+                index = extra(nextExtraIndex);
+                extraRead = index >= 0;
+            }
         }
-        if (!index || !send(frame, lon::nvRequest(frame, link, command, index, nextTransaction))) return;
+        if (index < 0 || index >= 255 ||
+            !send(frame, lon::nvRequest(frame, link, command, uint8_t(index), nextTransaction))) return;
+        if (extraRead) nextExtraIndex = unsigned(index) + 1;
+        if (request == Request::Value) preferExtra = !extraRead;
         lastSent = now;
         pending = request;
-        pendingIndex = index;
+        pendingIndex = uint8_t(index);
         pendingTransaction = nextTransaction;
         nextTransaction = (nextTransaction + 1) & 0x0f;
     }

@@ -1,5 +1,7 @@
 #pragma once
+#include "BioWinParameters.h"
 #include "MonitorData.h"
+#include <atomic>
 #include <esp_http_server.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -8,15 +10,20 @@ class MonitorWeb {
     httpd_handle_t server = nullptr;
     SemaphoreHandle_t lock = nullptr;
     MonitorData data{};
+    biowin::Parameters parameters{};
+    uint32_t parametersAt = 0;
+    std::atomic<TickType_t> parameterRequestAt{0};
     TickType_t dataAt = 0;
 
     static esp_err_t servePage(httpd_req_t* request);
     static esp_err_t serveStatus(httpd_req_t* request);
     static esp_err_t serveAlarms(httpd_req_t* request);
+    static esp_err_t serveParameters(httpd_req_t* request);
     bool read(MonitorData& snapshot) const;
 
 public:
     bool running() const { return server != nullptr; }
-    bool begin(const MonitorData& snapshot);
-    void update(const MonitorData& snapshot);
+    bool begin(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now);
+    void update(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now);
+    bool parameterViewActive() const;
 };

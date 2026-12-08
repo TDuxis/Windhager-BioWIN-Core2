@@ -75,10 +75,17 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     #history small{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
     #history .ongoing{color:var(--red)}
     .empty{padding:16px;color:var(--muted)}
+    .parameter-list{padding:0 16px 3px}
+    .parameter-list div{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);
+      gap:10px;padding:8px 0;border-top:1px solid var(--edge);font-size:.9rem;overflow-wrap:anywhere}
+    .parameter-list dd{text-align:right;font-variant-numeric:tabular-nums}
+    .parameter-list small{display:inline-block;color:var(--muted);font:inherit;font-size:.75rem;
+      margin-inline-end:6px;min-width:2.1em}
     .offline .tile .value,.offline .power-reading,.offline .state{color:var(--muted)}
     @media(max-width:720px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:550px){.wrap{width:calc(100% - 28px)}.mast{padding-block:16px;flex-wrap:wrap;gap:9px}
-      nav button{padding:9px 13px}main{padding-top:17px}.power{padding:14px 16px}.tile{padding:13px}
+      nav{gap:2px;flex-wrap:wrap}nav button{padding:9px;font-size:.9rem}
+      main{padding-top:17px}.power{padding:14px 16px}.tile{padding:13px}
       .system-grid{grid-template-columns:1fr}#history li{display:grid;gap:3px}}
   </style>
 </head>
@@ -96,6 +103,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       <nav aria-label="Visning">
         <button type="button" data-page="overview" aria-controls="overview" aria-pressed="true">Översikt</button>
         <button type="button" data-page="alarms" aria-controls="alarms" aria-pressed="false">Larmlogg</button>
+        <button type="button" data-page="parameters" aria-controls="parameters" aria-pressed="false">Parametrar</button>
         <button type="button" data-page="system" aria-controls="system" aria-pressed="false">System</button>
       </nav>
     </div>
@@ -122,6 +130,12 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       <div class="panel">
         <p id="historyStatus" class="empty">Hämtar larmloggen …</p>
         <ol id="history"></ol>
+      </div>
+    </section>
+    <section id="parameters" aria-label="Parametrar" hidden>
+      <div class="panel">
+        <p id="parameterStatus" class="empty">Hämtar pannans parametrar …</p>
+        <dl id="parameterList" class="parameter-list"></dl>
       </div>
     </section>
     <section id="system" aria-label="System" class="system-grid" hidden>
@@ -162,6 +176,8 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     const number = (value, formatter = decimal) => Number.isFinite(value) ? formatter.format(value) : '—';
     let activePage = 'overview';
     let alarmRequest = false;
+    let parameterRequest = false;
+    const parameterRows = new Map();
 
     for (const button of document.querySelectorAll('nav button')) {
       button.addEventListener('click', () => {
@@ -172,6 +188,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
           element(control.dataset.page).hidden = !selected;
         }
         if (activePage === 'alarms') updateAlarms();
+        if (activePage === 'parameters') updateParameters();
       });
     }
 
@@ -244,6 +261,37 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       }
     }
 
+    async function updateParameters() {
+      if (parameterRequest) return;
+      parameterRequest = true;
+      try {
+        const parameters = await readJson('/api/parameters');
+        let received = 0;
+        for (const parameter of parameters) {
+          let value = parameterRows.get(parameter.index);
+          if (!value) {
+            const row = document.createElement('div');
+            const name = document.createElement('dt');
+            const index = document.createElement('small');
+            index.textContent = '0x' + parameter.index.toString(16).padStart(2, '0').toUpperCase();
+            name.append(index, parameter.name);
+            value = document.createElement('dd');
+            row.append(name, value);
+            element('parameterList').append(row);
+            parameterRows.set(parameter.index, value);
+          }
+          if (parameter.value !== null) ++received;
+          const text = parameter.value ?? '—';
+          if (value.textContent !== text) value.textContent = text;
+        }
+        set('parameterStatus', received + ' av ' + parameters.length + ' värden mottagna');
+      } catch {
+        set('parameterStatus', parameterRows.size ? 'Visar senast hämtade värden' : 'Kunde inte hämta parametrarna');
+      } finally {
+        parameterRequest = false;
+      }
+    }
+
     async function refresh() {
       try {
         showStatus(await readJson('/api/status'));
@@ -257,6 +305,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
         connectionIndicator('lon', 'LON', false);
       }
       if (activePage === 'alarms') await updateAlarms();
+      if (activePage === 'parameters' && !document.hidden) await updateParameters();
       setTimeout(refresh, 2500);
     }
     refresh();

@@ -25,11 +25,14 @@ bool otaStarted = false;
 #include "Bus.h"
 #include "ActiveLon.h"
 #include "MonitorWeb.h"
+#include "ScreenIdle.h"
 #include "StorageInit.h"
 Bus bus;Bus* Bus::instance=nullptr;
 MonitorWeb web;
+ScreenIdle screenIdle;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
+biowin::Parameters parameters;
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
 const char* storageStatus = "Lagring: ej startad";
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
@@ -74,12 +77,16 @@ void updateStatus(const biowin::Reading& reading, uint32_t now) {
         snprintf(state, sizeof state, "Status %c%c %u", isPrintable(data[0]) ? data[0] : '?',
                  isPrintable(data[1]) ? data[1] : '?', unsigned(data[3]));
     } else {
-        strcpy(state, "Status ");
-        const size_t shown = reading.len < 5 ? reading.len : 5;
-        for (size_t i = 0; i < shown; ++i) {
-            snprintf(state + 7 + 2 * i, sizeof state - 7 - 2 * i, "%02X", unsigned(data[i]));
+        const char* label = reading.len == 2 ? biowin::burnerState(lon::be(data)) : nullptr;
+        if (label) snprintf(state, sizeof state, "%s", label);
+        else {
+            strcpy(state, "Okand: ");
+            const size_t shown = reading.len < 5 ? reading.len : 5;
+            for (size_t i = 0; i < shown; ++i) {
+                snprintf(state + 7 + 2 * i, sizeof state - 7 - 2 * i, "%02X", unsigned(data[i]));
+            }
+            if (reading.len > shown) strcat(state, "...");
         }
-        if (reading.len > shown) strcat(state, "...");
     }
     stateAt = now;
     stateSeen = true;
@@ -91,6 +98,10 @@ void receive(const uint8_t* frame, size_t length) {
     validLonSeen = true;
     lon::Message message;
     if (!lon::parse(frame, length, message)) return;
+    if (BOILER_PROFILE == biowin::Profile::BioWin322 && message.domain == DOMAIN &&
+        message.source == BOILER_NODE && message.sourceSubnet == BOILER_SUBNET) {
+        parameters.observe(message, now);
+    }
 
     if (bus.canTransmit()) {
         biowin::ClockStamp stamp;
@@ -240,7 +251,11 @@ void doBus() {
         }
     };
     activeLon.poll(now, active, timeValid ? &stamp : nullptr, boiler, fresh,
-                   [](const uint8_t* frame, size_t length) { return bus.send(frame, length); });
+                   [](const uint8_t* frame, size_t length) { return bus.send(frame, length); },
+                   [now](unsigned start) {
+                       return BOILER_PROFILE == biowin::Profile::BioWin322 && web.parameterViewActive()
+                                  ? parameters.nextRead(start, now) : -1;
+                   });
 }
 
 const char* clockStatus() {
@@ -327,8 +342,8 @@ void webLoop() {
         snapshot.alarms[i] = alarmHistory.newest(i);
     }
 
-    if (web.running()) web.update(snapshot);
-    else if (!web.begin(snapshot)) {
+    if (web.running()) web.update(snapshot, parameters, now);
+    else if (!web.begin(snapshot, parameters, now)) {
         Serial.println("Web server start failed");
         return;
     }
@@ -365,7 +380,7 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
     d.fillRoundRect(164,170,151,36,5,UI_PANEL);textAt(d,172,183,"Formatera lagring",UI_WHITE);
   }}
  const char* tabs[]={"Oversikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
-void updateDisplay() {
+void updateDisplay(bool force = false) {
   auto &display = M5.Display;
   static M5Canvas frames[2];
   static const bool buffered = [&display] {
@@ -391,7 +406,7 @@ void updateDisplay() {
   const auto &previous = frames[1 - nextFrame];
   draw(frame);
   const size_t bytes = size_t(frame.width()) * frame.height() * sizeof(uint16_t);
-  if (!firstFrame && std::memcmp(frame.getBuffer(), previous.getBuffer(), bytes) == 0) return;
+  if (!force && !firstFrame && std::memcmp(frame.getBuffer(), previous.getBuffer(), bytes) == 0) return;
 
   frame.pushSprite(&display, 0, 0);
   nextFrame = 1 - nextFrame;
@@ -418,7 +433,7 @@ void publish(const char*key,const char*value){char topic[100];snprintf(topic,siz
 void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeof b,"%.2f",v.v);else strcpy(b,"unknown");publish(k,b);}
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
-void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK)loadAlarms();busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
+void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK)loadAlarms();busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();screenIdle.start(lastDisplayCheck);updateDisplay();}
 void otaLoop() {
   if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
   if (!otaStarted) {
@@ -450,7 +465,19 @@ void loop() {
   const uint32_t ms = millis();
   if (storageOK && alarmHistory.dirty && ms-lastAlarmSave >= 1000) saveAlarms();
   auto touch = M5.Touch.getDetail();
-  const bool pressed = touch.wasPressed();
+  const bool touched = touch.wasPressed();
+  const auto screenEvent = screenIdle.update(ms, touched || M5.BtnA.wasPressed() ||
+                                              M5.BtnB.wasPressed() || M5.BtnC.wasPressed() ||
+                                              M5.BtnPWR.wasPressed());
+  if (screenEvent == ScreenIdle::Event::Sleep) {
+    confirmFormat = false;
+    M5.Display.sleep();
+  } else if (screenEvent == ScreenIdle::Event::Wake) {
+    M5.Display.wakeup();
+    updateDisplay(true);
+    lastDisplayCheck = ms;
+  }
+  const bool pressed = touched && screenEvent == ScreenIdle::Event::Pressed;
   if (pressed) {
     if (touch.y >= 214) {
       page = min(2, touch.x / 107);
@@ -476,7 +503,7 @@ void loop() {
 
   mqttLoop();
   webLoop();
-  if (pressed || ms-lastDisplayCheck >= 1000) {
+  if (!screenIdle.sleeping() && (pressed || ms-lastDisplayCheck >= 1000)) {
     updateDisplay();
     lastDisplayCheck = ms;
   }

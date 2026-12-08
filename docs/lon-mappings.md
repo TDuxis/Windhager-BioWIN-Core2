@@ -6,6 +6,8 @@ Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapun
 
 Öppna `http://biowin-core2.local` från samma lokala nätverk som Core2. Sidan visar översikt, larmlogg och systemstatus och uppdateras automatiskt. Webbvisningen har läsbehörighet. Manuell synk av pannans klocka görs på Core2:s pekskärm.
 
+Fliken **Parametrar** listar alla 51 dokumenterade NV-index för pannans firmware 3.22. Core2 läser dem i tur och ordning medan fliken används, med högst ett LON-lästelegram per sekund totalt. Variabler utan svar visas med streck. Värden med odokumenterat format visas i hex. Skärmen på Core2 släcks efter en minut och väcks av första trycket. LON och webbvisningen fungerar även när skärmen är släckt.
+
 Core2 använder LittleFS i den interna flashen för larmloggen. Ett nytt eller avslutat larm sparas när loggen ändras. Tidigare larmposter läses även från äldre sparfiler. Pelletsunderlag och datatäckning byggs upp på nytt i arbetsminnet efter omstart.
 
 **System → Formatera lagring → Radera och formatera** på Core2:s pekskärm raderar innehållet i lagringspartitionen, inklusive larmloggen. Knappen **Avbryt** lämnar filerna kvar. En tom partition kan initialiseras automatiskt vid start.
@@ -51,7 +53,7 @@ Indexen nedan kommer från Windhagers XIF-tabeller i LonScan 0.4.2. Projektet ha
 
 Alla index i tabellen är hexadecimala. PMX 2.70 använder `38` för `RG_nvoTemp` i XIF-tabellen. MESWiFi behandlar `31` som rökgas på sin installation, medan XIF-tabellen för PMX 2.70 namnger `31` som `NIC_nvoAvgVal`. Därför används bara `38` i den identifierade PMX 2.70-profilen. Forumets uppgift om `0x17` för effekt räcker för att styrka indexet ihop med XIF-tabellen. En selector måste beläggas med ett NV-telegram eller en bindning. LonScan visar om posten är bunden och kan visa det omräknade indexet i selectorfältet för obundna variabler.
 
-Driftstatusens `UNVT` saknar en verifierad kodtabell för BioWIN-profilerna. Displayen visar mottagen råkod i hex. LonScans `B-PLM + V 2.40` har program-ID `9001001C020A0536` och är en separat enhetstyp. Värden som aldrig förekommer på den avlyssnade bussen, eller vars mappning är okänd, visas som okända efter den ordinarie giltighetstiden. Bindningar lärs om från bussens konfigurationssvar efter omstart.
+Brännarvariabeln `PMX_state` visas med text för publicerade PMX-koder, till exempel `0100` för Standby. Referensen bygger på en senare BioWIN-version, så koder som ännu inte identifierats på 3.22 visas som okänd status med råkoden kvar. LonScans `B-PLM + V 2.40` har program-ID `9001001C020A0536` och är en separat enhetstyp. Värden som aldrig förekommer på den avlyssnade bussen, eller vars mappning är okänd, visas som okända efter den ordinarie giltighetstiden. Bindningar lärs om från bussens konfigurationssvar efter omstart. [Publicerade PMX-statuskoder](https://github.com/wiesi12/windhager-tools/blob/c2e08768608366ab30a86c273fefa37f81b6b07e/custom_components/windhager_infowin/pmx_state_translation.py)
 
 ## Källor och test
 
