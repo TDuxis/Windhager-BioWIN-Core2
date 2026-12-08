@@ -13,6 +13,8 @@ constexpr char OTA_HOSTNAME[] = "biowin-core2";
 bool otaStarted = false;
 #include <PubSubClient.h>
 #include <LittleFS.h>
+#include <esp_littlefs.h>
+#include <esp_partition.h>
 #include <time.h>
 #include <esp_sntp.h>
 #include <atomic>
@@ -23,11 +25,13 @@ bool otaStarted = false;
 #include "Bus.h"
 #include "ActiveLon.h"
 #include "MonitorWeb.h"
+#include "StorageInit.h"
 Bus bus;Bus* Bus::instance=nullptr;
 MonitorWeb web;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
+const char* storageStatus = "Lagring: ej startad";
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
 struct Minute{uint32_t id;float kg;uint16_t sec;};Minute minutes[1440]={};
@@ -103,6 +107,31 @@ void receive(const uint8_t* frame, size_t length) {
         case Signal::Count: break;
     }
 }
+const char* startStorage() {
+    constexpr char label[] = "spiffs";
+    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                    ESP_PARTITION_SUBTYPE_DATA_SPIFFS, label);
+    if (!partition) return "Lagring: partition saknas";
+
+    const auto mount = [&] { return LittleFS.begin(false, "/littlefs", 10, label); };
+    storageOK = mount();
+    if (storageOK) return "Lagring OK";
+    if (partition->encrypted) return "Lagring: krypterad partition";
+
+    const auto contents = storage::inspect(partition->size, [&](size_t offset, uint8_t* data, size_t length) {
+        return esp_partition_read_raw(partition, offset, data, length) == ESP_OK;
+    });
+    if (contents == storage::Contents::Data) return "Lagring: befintliga data skyddade";
+    if (contents == storage::Contents::Unreadable) return "Lagring: flash kan ej lasas";
+    const esp_err_t formatted = esp_littlefs_format_partition(partition);
+    if (formatted != ESP_OK) {
+        Serial.printf("LittleFS format failed: %s\n", esp_err_to_name(formatted));
+        return "Lagring: formatering misslyckades";
+    }
+    storageOK = mount();
+    return storageOK ? "Lagring OK (initierad)" : "Lagring: LittleFS startfel";
+}
+
 struct StoreHeader{uint32_t magic,head,count;int32_t active;};
 bool loadFile(const char*path){File f=LittleFS.open(path,"r");if(!f||f.size()!=sizeof(StoreHeader)+sizeof minutes+sizeof alarms)return false;StoreHeader h;if(f.read((uint8_t*)&h,sizeof h)!=sizeof h||h.magic!=0x42495731||h.head>=64||h.count>64)return false;if(f.read((uint8_t*)minutes,sizeof minutes)!=sizeof minutes||f.read((uint8_t*)alarms,sizeof alarms)!=sizeof alarms)return false;alarmHead=h.head;alarmCount=h.count;current=h.active;return true;}
 void save(){lastSave=millis();dirty=false;if(!storageOK)return;File f=LittleFS.open("/state.tmp","w");if(!f)return;StoreHeader h={0x42495731,alarmHead,alarmCount,current};bool ok=f.write((uint8_t*)&h,sizeof h)==sizeof h&&f.write((uint8_t*)minutes,sizeof minutes)==sizeof minutes&&f.write((uint8_t*)alarms,sizeof alarms)==sizeof alarms;f.close();if(ok){LittleFS.remove("/state.bak");if(LittleFS.exists("/state.bin"))LittleFS.rename("/state.bin","/state.bak");LittleFS.rename("/state.tmp","/state.bin");}}
@@ -214,6 +243,7 @@ void webLoop() {
     snapshot.lon = lonActive();
     snapshot.ntp = ntpSynced.load();
     snapshot.storage = storageOK;
+    snapshot.storageStatus = storageStatus;
     snapshot.clockVerified = activeLon.clockOK();
     snapshot.goodFrames = bus.good;
     snapshot.badFrames = bus.bad;
@@ -243,7 +273,7 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
  else {textAt(d,8,30,txStatus(),bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
   char clock[9];
   if(formatBoilerTime(clock,sizeof clock))snprintf(b,sizeof b,"Panna: %s",clock);else strcpy(b,"Panna: ingen aterlasning");
-  textAt(d,8,84,b);textAt(d,8,102,clockStatus(),activeLon.clockOK()?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageOK?"Lagring OK":"Lagring ej tillganglig",storageOK?UI_GREEN:UI_ORANGE);
+  textAt(d,8,84,b);textAt(d,8,102,clockStatus(),activeLon.clockOK()?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageStatus,storageOK?UI_GREEN:UI_ORANGE);
   const String ssid = WiFi.SSID();
   if (ssid.length()) {
     snprintf(b,sizeof b,"WiFi: %s",ssid.c_str());
@@ -291,7 +321,7 @@ void publish(const char*key,const char*value){char topic[100];snprintf(topic,siz
 void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeof b,"%.2f",v.v);else strcpy(b,"unknown");publish(k,b);}
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
-void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageOK=LittleFS.begin(false);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
+void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
 void otaLoop() {
   if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
   if (!otaStarted) {

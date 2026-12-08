@@ -98,6 +98,7 @@ esp_err_t MonitorWeb::serveStatus(httpd_req_t* request) {
         cJSON_AddStringToObject(root, "alarmText", snapshot.alarm > 0 ? currentAlarm : "") &&
         cJSON_AddBoolToObject(root, "wifi", snapshot.wifi) && cJSON_AddBoolToObject(root, "lon", snapshot.lon) &&
         cJSON_AddBoolToObject(root, "ntp", snapshot.ntp) && cJSON_AddBoolToObject(root, "storage", snapshot.storage) &&
+        cJSON_AddStringToObject(root, "storageStatus", snapshot.storageStatus) &&
         cJSON_AddBoolToObject(root, "clockVerified", snapshot.clockVerified) &&
         cJSON_AddStringToObject(root, "ssid", snapshot.ssid) &&
         cJSON_AddStringToObject(root, "time", snapshot.time) &&

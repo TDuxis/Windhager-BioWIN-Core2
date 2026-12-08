@@ -6,6 +6,8 @@ Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapun
 
 Öppna `http://biowin-core2.local` från samma lokala nätverk som Core2. Sidan visar översikt, larmlogg och systemstatus och uppdateras automatiskt. Webbvisningen har läsbehörighet. Manuell synk av pannans klocka görs på Core2:s pekskärm.
 
+Core2 använder LittleFS i det interna flashminnet för larmloggen och pelletsunderlaget. Om filsystemet saknas vid start formateras partitionen bara efter att hela området har kunnat läsas och visat sig vara tomt. Vid befintliga data eller läsfel behålls innehållet och orsaken visas under **System**.
+
 ## Aktiv läsning och tidssättning
 
 `ENABLE_TX=true` använder den testade **M5 Commu Modified**-kopplingen med RX på GPIO13, TX på GPIO19 och DIR på GPIO14. DIR är låg vid sändning och hög vid mottagning. `ENABLE_TX=false` ger passivt läge. Under **System** visar Core2 antalet skickade telegram.

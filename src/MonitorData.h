@@ -30,6 +30,7 @@ struct MonitorData {
     int alarm;
     const char* txStatus;
     const char* clockStatus;
+    const char* storageStatus;
     const char* version;
     const char* buildDate;
     char state[24], time[9], boilerTime[9], ssid[33];

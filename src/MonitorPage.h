@@ -205,7 +205,8 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       element('alarmSummary').dataset.state = alarm < 0 ? 'unknown' : alarm > 0 ? 'active' : 'clear';
       set('alarmText', alarm < 0 ? 'Larmstatus okänd' : alarm === 0 ? 'Inga aktiva larm' : status.alarmText);
       set('ntp', status.ntp ? 'Tid giltig' : 'Väntar på tid');
-      set('storage', status.storage ? 'OK' : 'Ej tillgänglig');
+      set('storage', status.storageStatus ? status.storageStatus.replace(/^Lagring:? /, '') :
+        (status.storage ? 'OK' : 'Ej tillgänglig'));
       for (const field of ['ssid', 'boilerTime', 'txStatus', 'version', 'buildDate']) {
         set(field, status[field] || '—');
       }
