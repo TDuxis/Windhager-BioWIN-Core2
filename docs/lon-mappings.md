@@ -8,6 +8,14 @@ Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapun
 
 Fliken **Parametrar** listar alla 51 dokumenterade NV-index för pannans firmware 3.22. Core2 läser dem i tur och ordning medan fliken används, med högst ett LON-lästelegram per sekund totalt. Variabler utan svar visas med streck. Värden med odokumenterat format visas i hex. Skärmen på Core2 släcks efter en minut och väcks av första trycket. LON och webbvisningen fungerar även när skärmen är släckt.
 
+### Pelletsnivå med TF-Luna
+
+Anslut sensorn till Core2:s röda Grove-port A. Koppla TF-Luna TX till GPIO32, TF-Luna RX till GPIO33 och anslut 5 V och gemensam GND. Core2 läser via UART1 med 115200 baud, 8N1. Översikten visar sensorns centimeter och en procentsats där 0 cm motsvarar 0 % och 56 cm motsvarar 100 %.
+
+I Home Assistant kan du byta värddelen i den befintliga REST-adressen till Core2:s adress och behålla sökvägen `/distance`. Fälten `distance_cm`, `strength`, `temperature_c`, `ow_temp_c`, `lidar_present`, `fresh` och `last_update_ms` kommer från originalsketchen. `distance_cm` blir `null` när ett värde saknas eller är minst fem sekunder gammalt. Signalstyrkan och TF-Lunas interna temperatur behåller senaste värdet. `ow_temp_c` är alltid `null`.
+
+### Larmlagring
+
 Core2 använder LittleFS i den interna flashen för larmloggen. Ett nytt eller avslutat larm sparas när loggen ändras. Tidigare larmposter läses även från äldre sparfiler. Pelletsunderlag och datatäckning byggs upp på nytt i arbetsminnet efter omstart.
 
 **System → Formatera lagring → Radera och formatera** på Core2:s pekskärm raderar innehållet i lagringspartitionen, inklusive larmloggen. Knappen **Avbryt** lämnar filerna kvar. En tom partition kan initialiseras automatiskt vid start.

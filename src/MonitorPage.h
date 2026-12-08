@@ -54,6 +54,9 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     .unit{color:var(--muted);font-size:.84rem;margin-inline-start:5px;font-weight:500;white-space:nowrap}
     .water{color:var(--blue)}.flue{color:var(--amber)}
     .tile .coverage{margin-top:9px;color:var(--muted);font-size:.8rem;font-weight:500;line-height:1.35}
+    .pellet-level{margin-top:12px;padding:12px 18px;display:grid;grid-template-columns:1fr minmax(0,1.4fr) auto;align-items:center;gap:14px}
+    .pellet-level progress{margin:0}
+    #pelletLevel{grid-column:3;white-space:nowrap}
     .alarm-summary{display:flex;align-items:center;gap:10px;margin-top:12px;padding:12px 18px;min-height:48px}
     .alarm-summary .mark{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
     .alarm-summary[data-state="clear"]{color:var(--green)}
@@ -124,6 +127,11 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
         <div class="tile panel"><dt>Pellets senaste 24 h</dt><dd><span class="value" id="pellets">—</span><span class="unit">kg</span></dd><dd class="coverage" id="coverage">Beräknat · Datatäckning —</dd></div>
         <div class="tile panel"><dt>Pelletsmatning</dt><dd><span class="value" id="feed">—</span><span class="unit">kg/h</span></dd></div>
       </dl>
+      <div class="pellet-level panel">
+        <h2>Pelletsnivå</h2>
+        <progress id="pelletLevelMeter" value="0" max="100" aria-label="Pelletsnivå i procent" hidden></progress>
+        <span class="value" id="pelletLevel">—</span>
+      </div>
       <div class="alarm-summary panel" id="alarmSummary" data-state="unknown"><span class="mark" aria-hidden="true"></span><p id="alarmText">Larmstatus okänd</p></div>
     </section>
     <section id="alarms" aria-label="Larmlogg" hidden>
@@ -218,6 +226,11 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       element('powerMeter').value = status.power ?? 0;
       for (const field of ['water', 'flue', 'pellets', 'feed']) set(field, number(status[field]));
       set('coverage', 'Beräknat · Datatäckning ' + number(status.coverage, integer) + ' %');
+      const levelAvailable = Number.isFinite(status.pelletLevelCm) && Number.isFinite(status.pelletLevelPercent);
+      const levelMeter = element('pelletLevelMeter');
+      levelMeter.hidden = !levelAvailable;
+      levelMeter.value = levelAvailable ? status.pelletLevelPercent : 0;
+      set('pelletLevel', levelAvailable ? `${number(status.pelletLevelCm, integer)} cm (${number(status.pelletLevelPercent, integer)} %)` : '—');
       const alarm = status.alarm;
       element('alarmSummary').dataset.state = alarm < 0 ? 'unknown' : alarm > 0 ? 'active' : 'clear';
       set('alarmText', alarm < 0 ? 'Larmstatus okänd' : alarm === 0 ? 'Inga aktiva larm' : status.alarmText);

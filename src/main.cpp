@@ -27,8 +27,10 @@ bool otaStarted = false;
 #include "MonitorWeb.h"
 #include "ScreenIdle.h"
 #include "StorageInit.h"
+#include "TfLuna.h"
 Bus bus;Bus* Bus::instance=nullptr;
 MonitorWeb web;
+TfLuna pelletSensor;
 ScreenIdle screenIdle;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
@@ -376,7 +378,7 @@ public:
 
 void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int size=1){d.setTextSize(size);d.setTextColor(c);d.setCursor(x,y);d.print(s);}
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
-void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
+void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,45,5,UI_PANEL);textAt(d,x+7,y+5,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+20,b,c,2);}
 void draw(lgfx::LGFXBase &d){
  static const SwedishDisplayFont font;
  d.setFont(&font);
@@ -388,16 +390,25 @@ void draw(lgfx::LGFXBase &d){
     textAt(d,260,30,b,UI_GREEN,2);
     d.fillRect(7,50,306,5,UI_PANEL);
     if (power.fresh()) d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);
-    tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);
-    tile(d,164,60,"Rökgastemperatur",flue,"C",UI_ORANGE);
+    tile(d,5,59,"Panntemperatur",water,"C",UI_BLUE);
+    tile(d,164,59,"Rökgastemperatur",flue,"C",UI_ORANGE);
     unsigned cov;
     const float kg = total(cov);
     Value sum;
     if (cov) sum.set(kg);
-    tile(d,5,117,"Pellets 24h (beräkn.)",sum,"kg",UI_WHITE);
-    tile(d,164,117,"Pellets beräkn.",feed,"kg/h",UI_WHITE);
+    tile(d,5,107,"Pellets 24h (beräkn.)",sum,"kg",UI_WHITE);
+    tile(d,164,107,"Pellets beräkn.",feed,"kg/h",UI_WHITE);
     snprintf(b,sizeof b,"Datatäckning %u%%",cov/864);
-    textAt(d,8,174,b,UI_GREY);
+    textAt(d,8,154,b,UI_GREY);
+    const auto& level = pelletSensor.reading();
+    const bool levelAvailable = level.available(millis());
+    const unsigned percent = levelAvailable ? level.percent() : 0;
+    d.fillRoundRect(5,165,310,17,4,UI_PANEL);
+    if (levelAvailable) snprintf(b,sizeof b,"Pelletsnivå %u cm (%u %%)",unsigned(level.distanceCm),percent);
+    else strcpy(b,"Pelletsnivå --");
+    textAt(d,9,170,b,levelAvailable ? UI_WHITE : UI_GREY);
+    d.fillRect(195,171,111,5,UI_BG);
+    if (percent) d.fillRect(195,171,111*percent/100,5,UI_GREEN);
     const int alarm = activeAlarm();
     if (alarm < 0) strcpy(b,"Larmstatus okänd");
     else if (!alarm) strcpy(b,"Inga aktiva larm");
@@ -482,7 +493,27 @@ void publish(const char*key,const char*value){char topic[100];snprintf(topic,siz
 void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeof b,"%.2f",v.v);else strcpy(b,"unknown");publish(k,b);}
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
-void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK)loadAlarms();busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();screenIdle.start(lastDisplayCheck);updateDisplay();}
+void setup() {
+  auto cfg = M5.config();
+  M5.begin(cfg);
+  Serial.begin(115200);
+  storageStatus = startStorage();
+  Serial.println(storageStatus);
+  if (storageOK) loadAlarms();
+  busOK = bus.begin();
+  Serial1.setRxBufferSize(2048);
+  Serial1.begin(115200, SERIAL_8N1, TF_LUNA_RX_PIN, TF_LUNA_TX_PIN);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  if (WIFI_SSID[0]) WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});
+  configTzTime(TZ_RULE, "se.pool.ntp.org", "pool.ntp.org");
+  mqtt.setServer(MQTT_HOST,MQTT_PORT);
+  mqtt.setSocketTimeout(1);
+  lastDisplayCheck = lastSample = millis();
+  screenIdle.start(lastDisplayCheck);
+  updateDisplay();
+}
 void otaLoop() {
   if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
   if (!otaStarted) {
@@ -510,6 +541,10 @@ void loop() {
   otaLoop();
   M5.update();
   doBus();
+  // HardwareSerial::read uses a zero timeout. Limit work per pass to keep LON responsive.
+  uint8_t lidarBytes[64];
+  const size_t lidarCount = Serial1.read(lidarBytes, sizeof lidarBytes);
+  if (pelletSensor.update(lidarBytes, lidarCount, millis())) web.updatePelletLevel(pelletSensor.reading());
   sample();
   const uint32_t ms = millis();
   if (storageOK && alarmHistory.dirty && ms-lastAlarmSave >= 1000) saveAlarms();

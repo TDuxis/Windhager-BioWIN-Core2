@@ -2,6 +2,11 @@
 #include "BioWin.h"
 // Matches the tested M5 Commu Modified wiring and direction polarity.
 constexpr int RX_PIN=13, TX_PIN=19, DIR_PIN=14;
+// Core2 Grove Port A, UART1. The sensor TX connects to TF_LUNA_RX_PIN.
+constexpr int TF_LUNA_RX_PIN=32, TF_LUNA_TX_PIN=33;
+static_assert(TF_LUNA_RX_PIN != RX_PIN && TF_LUNA_RX_PIN != TX_PIN && TF_LUNA_RX_PIN != DIR_PIN &&
+              TF_LUNA_TX_PIN != RX_PIN && TF_LUNA_TX_PIN != TX_PIN && TF_LUNA_TX_PIN != DIR_PIN,
+              "TF-Luna and LON must use separate GPIOs");
 constexpr bool DIR_TX_HIGH=false;
 constexpr bool ENABLE_TX=true;
 constexpr bool AUTO_CLOCK=true;
