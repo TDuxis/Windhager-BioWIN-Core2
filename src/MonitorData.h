@@ -10,7 +10,7 @@ inline void stamp(char* buffer, size_t size, uint32_t seconds) {
     time_t epoch = seconds;
     tm local;
     if (seconds <= 1 || !localtime_r(&epoch, &local)) {
-        snprintf(buffer, size, "Tid okand");
+        snprintf(buffer, size, "Tid okänd");
         return;
     }
     strftime(buffer, size, "%d/%m %H:%M", &local);
@@ -19,7 +19,7 @@ inline void stamp(char* buffer, size_t size, uint32_t seconds) {
 inline void alarmText(char* buffer, size_t size, int code) {
     const auto* error = code >= 0 ? errorInfo(code) : nullptr;
     if (error) snprintf(buffer, size, "%s %03d %s", error->type, code, error->text);
-    else snprintf(buffer, size, "Ravarde %d (0x%04X)", code, unsigned(code));
+    else snprintf(buffer, size, "Råvärde %d (0x%04X)", code, unsigned(code));
 }
 
 struct MonitorData {

@@ -80,10 +80,11 @@ void updateStatus(const biowin::Reading& reading, uint32_t now) {
         const char* label = reading.len == 2 ? biowin::burnerState(lon::be(data)) : nullptr;
         if (label) snprintf(state, sizeof state, "%s", label);
         else {
-            strcpy(state, "Okand: ");
+            const size_t prefixLength = snprintf(state, sizeof state, "Okänd: ");
             const size_t shown = reading.len < 5 ? reading.len : 5;
             for (size_t i = 0; i < shown; ++i) {
-                snprintf(state + 7 + 2 * i, sizeof state - 7 - 2 * i, "%02X", unsigned(data[i]));
+                const size_t offset = prefixLength + 2 * i;
+                snprintf(state + offset, sizeof state - offset, "%02X", unsigned(data[i]));
             }
             if (reading.len > shown) strcat(state, "...");
         }
@@ -142,7 +143,7 @@ bool formatStorage(const esp_partition_t& partition) {
     if (storageOK) {
         LittleFS.end();
         if (esp_littlefs_mounted(STORAGE_LABEL)) {
-            storageStatus = "Lagring: kunde ej stangas";
+            storageStatus = "Lagring: kunde ej stängas";
             return false;
         }
     }
@@ -168,8 +169,8 @@ const char* startStorage() {
     const auto contents = storage::inspect(partition->size, [&](size_t offset, uint8_t* data, size_t length) {
         return esp_partition_read_raw(partition, offset, data, length) == ESP_OK;
     });
-    if (contents == storage::Contents::Data) return "Lagring: innehaller data";
-    if (contents == storage::Contents::Unreadable) return "Lagring: flash kan ej lasas";
+    if (contents == storage::Contents::Data) return "Lagring: innehåller data";
+    if (contents == storage::Contents::Unreadable) return "Lagring: flash kan ej läsas";
     const bool formatted = formatStorage(*partition);
     return formatted && storageOK ? "Lagring OK (initierad)" : storageStatus;
 }
@@ -261,27 +262,27 @@ void doBus() {
 const char* clockStatus() {
     using Stage = biowin::ActiveLon::ClockStage;
     switch (activeLon.clockStage()) {
-        case Stage::Queued: return "Klocka: vantar pa NTP";
-        case Stage::CheckTime: return "Klocka: laser pannans tid";
+        case Stage::Queued: return "Klocka: väntar på NTP";
+        case Stage::CheckTime: return "Klocka: läser pannans tid";
         case Stage::CheckBinding: return "Klocka: kontrollerar bindning";
         case Stage::Write: return "Klocka: skickar lokal tid";
-        case Stage::ReadBack: return "Klocka: laser tillbaka";
-        case Stage::Current: return "Klocka: redan ratt";
-        case Stage::Verified: return "Klocka: stallt och verifierat";
-        case Stage::TimedOut: return "Klocka: ingen giltig lasning";
-        case Stage::InvalidBinding: return "Klocka: tidsingang ej bekraftad";
+        case Stage::ReadBack: return "Klocka: läser tillbaka";
+        case Stage::Current: return "Klocka: redan rätt";
+        case Stage::Verified: return "Klocka: ställd och verifierad";
+        case Stage::TimedOut: return "Klocka: ingen giltig läsning";
+        case Stage::InvalidBinding: return "Klocka: tidsingång ej bekräftad";
         case Stage::Unverified: return "Klocka: skrivning ej verifierad";
-        default: return "Klocka: vantar pa synk";
+        default: return "Klocka: väntar på synk";
     }
 }
 
 const char* txStatus() {
     return bus.canTransmit() ? "TX aktiv" : !busOK ? "LON: startfel" :
-           ENABLE_TX ? "TX: startfel" : "TX sparrad i Config.h";
+           ENABLE_TX ? "TX: startfel" : "TX spärrad i Config.h";
 }
 
 const char* boilerState() {
-    return stateSeen && millis() - stateAt < 30000 ? state : "Status okand";
+    return stateSeen && millis() - stateAt < 30000 ? state : "Status okänd";
 }
 
 int activeAlarm() { return fault.fresh() ? alarmHistory.active : -1; }
@@ -353,15 +354,63 @@ void webLoop() {
     }
 }
 
+class SwedishDisplayFont final : public lgfx::GLCDfont {
+public:
+    SwedishDisplayFont() : GLCDfont(lgfx::fonts::Font0) {}
+
+    size_t drawChar(lgfx::LGFXBase* gfx, int32_t x, int32_t y, uint16_t code,
+                    const lgfx::TextStyle* style, lgfx::FontMetrics* metrics,
+                    int32_t& filledX) const override {
+        // M5GFX decodes UTF-8 before drawing. Font0 stores these glyphs in CP437 order.
+        switch (code) {
+            case u'Ä': code = 0x8e; break;
+            case u'Å': code = 0x8f; break;
+            case u'Ö': code = 0x99; break;
+            case u'ä': code = 0x84; break;
+            case u'å': code = 0x86; break;
+            case u'ö': code = 0x94; break;
+        }
+        return GLCDfont::drawChar(gfx, x, y, code, style, metrics, filledX);
+    }
+};
+
 void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int size=1){d.setTextSize(size);d.setTextColor(c);d.setCursor(x,y);d.print(s);}
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
 void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
-void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);if(!formatLocalTime(b,sizeof b))strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
- if(page==0){textAt(d,7,30,boilerState(),UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);const int alarm=activeAlarm();if(alarm<0)strcpy(b,"Larmstatus okand");else if(!alarm)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,alarm);d.fillRoundRect(5,186,310,24,4,alarmHistory.active>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,alarmHistory.active>0?UI_WHITE:UI_GREEN);}
- else if(page==1){textAt(d,7,29,"Larmlogg (tryck / for att bladdra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmHistory.count)break;const auto& a=alarmHistory.newest(off);int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
- else {textAt(d,8,30,txStatus(),bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
+void draw(lgfx::LGFXBase &d){
+ static const SwedishDisplayFont font;
+ d.setFont(&font);
+ d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);if(!formatLocalTime(b,sizeof b))strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
+ if (page == 0) {
+    textAt(d,7,30,boilerState(),UI_GREEN,2);
+    if (power.fresh()) snprintf(b,sizeof b,"%.0f%%",power.v);
+    else strcpy(b,"--%");
+    textAt(d,260,30,b,UI_GREEN,2);
+    d.fillRect(7,50,306,5,UI_PANEL);
+    if (power.fresh()) d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);
+    tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);
+    tile(d,164,60,"Rökgastemperatur",flue,"C",UI_ORANGE);
+    unsigned cov;
+    const float kg = total(cov);
+    Value sum;
+    if (cov) sum.set(kg);
+    tile(d,5,117,"Pellets 24h (beräkn.)",sum,"kg",UI_WHITE);
+    tile(d,164,117,"Pellets beräkn.",feed,"kg/h",UI_WHITE);
+    snprintf(b,sizeof b,"Datatäckning %u%%",cov/864);
+    textAt(d,8,174,b,UI_GREY);
+    const int alarm = activeAlarm();
+    if (alarm < 0) strcpy(b,"Larmstatus okänd");
+    else if (!alarm) strcpy(b,"Inga aktiva larm");
+    else alarmText(b,sizeof b,alarm);
+    d.fillRoundRect(5,186,310,24,4,alarmHistory.active>0?0x7800:UI_PANEL);
+    d.setTextSize(1);
+    b[d.textLength(b,302)] = '\0';
+    textAt(d,9,194,b,alarmHistory.active>0?UI_WHITE:UI_GREEN);
+ }
+ else if(page==1){textAt(d,7,29,"Larmlogg (tryck / för att bläddra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmHistory.count)break;const auto& a=alarmHistory.newest(off);int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
+ else {textAt(d,8,30,txStatus(),bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: väntar på tid");
   char clock[9];
-  if(formatBoilerTime(clock,sizeof clock))snprintf(b,sizeof b,"Panna: %s",clock);else strcpy(b,"Panna: ingen aterlasning");
+  if(formatBoilerTime(clock,sizeof clock))snprintf(b,sizeof b,"Panna: %s",clock);else strcpy(b,"Panna: ingen återläsning");
   textAt(d,8,84,b);textAt(d,8,102,clockStatus(),activeLon.clockOK()?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageStatus,storageOK?UI_GREEN:UI_ORANGE);
   const String ssid = WiFi.SSID();
   if (ssid.length()) {
@@ -379,7 +428,7 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
     d.fillRoundRect(5,170,151,36,5,UI_PANEL);textAt(d,13,183,"Synka pannans klocka",bus.canTransmit()?UI_WHITE:UI_GREY);
     d.fillRoundRect(164,170,151,36,5,UI_PANEL);textAt(d,172,183,"Formatera lagring",UI_WHITE);
   }}
- const char* tabs[]={"Oversikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
+ const char* tabs[]={"Översikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
 void updateDisplay(bool force = false) {
   auto &display = M5.Display;
   static M5Canvas frames[2];

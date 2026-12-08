@@ -7,13 +7,13 @@ namespace biowin {
 inline const char* burnerState(uint16_t code) {
     switch (code) {
         case 0x0100: return "Standby";
-        case 0x0200: return "Startforberedelse";
-        case 0x0300: case 0x0301: case 0x0302: return "Tandning";
+        case 0x0200: return "Startförberedelse";
+        case 0x0300: case 0x0301: case 0x0302: return "Tändning";
         case 0x0400: return "Uppeldning";
         case 0x0501: return "Full effekt";
         case 0x0502: return "Modulering";
-        case 0x0600: case 0x0601: return "Eftergang";
-        case 0x0611: return "Utbrand";
+        case 0x0600: case 0x0601: return "Eftergång";
+        case 0x0611: return "Utbränd";
         default: return nullptr;
     }
 }

@@ -317,6 +317,13 @@ void testParametersAndStatus() {
     state.data[1] = 0xff;
     biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
     assert(!strcmp(text, "01FF"));
+    state.data[0] = 3;
+    state.data[1] = 1;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Tändning"));
+    assert(!strcmp(biowin::burnerState(0x0601), "Eftergång"));
+    const auto* alarm = errorInfo(133);
+    assert(alarm && !strcmp(alarm->text, "Överhettningsskydd utlöst"));
 
     Listener listener(0x54, 1, 60, Profile::BioWin322);
     biowin::ActiveLon scheduler({60, 126, 0x54, 1, 1});
