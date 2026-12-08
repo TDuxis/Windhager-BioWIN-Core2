@@ -1,9 +1,10 @@
 #pragma once
 #include "BioWin.h"
-// Confirm actual wiring before enabling TX. GPIO27 was proposed, not confirmed.
-constexpr int RX_PIN=13, TX_PIN=14, DIR_PIN=27;
-constexpr bool ENABLE_TX=false;
-constexpr bool AUTO_CLOCK=false; // group-wide clock update, opt in only after testing
+// Matches the tested M5 Commu Modified wiring and direction polarity.
+constexpr int RX_PIN=13, TX_PIN=19, DIR_PIN=14;
+constexpr bool DIR_TX_HIGH=false;
+constexpr bool ENABLE_TX=true;
+constexpr bool AUTO_CLOCK=true;
 constexpr unsigned BOILER_NODE=60, BOILER_SUBNET=1, SOURCE_NODE=126, DOMAIN=0x54;
 // Firing controller firmware. The separate InfoWIN display runs 2.50.
 constexpr biowin::Profile BOILER_PROFILE=biowin::Profile::BioWin322;

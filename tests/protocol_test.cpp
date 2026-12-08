@@ -1,5 +1,6 @@
 #include "../src/Config.h"
 #include "../src/Errors.h"
+#include "../src/ActiveLon.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -64,11 +65,13 @@ struct Receiver {
 void testExistingProtocol() {
     assert(lon::crc(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xd64e);
     uint8_t buffer[32];
-    assert(lon::fetch(buffer, 60, 127, 0x54, 7, 13) == 10);
+    const lon::NodeLink link{60, 127, 0x54, 1, 1};
+    assert(lon::nvRequest(buffer, link, 0x73, 7, 13) == 10);
     const uint8_t fetch[] = {1, 0x19, 1, 0xff, 1, 0xbc, 0x54, 0x0d, 0x73, 7};
     assert(!memcmp(buffer, fetch, sizeof fetch));
-    assert(lon::clock(buffer, 126, 0x54, 2, 2026, 12, 3, 19, 16, 30) == 15);
-    const uint8_t clock[] = {1, 0x35, 1, 0xfe, 2, 0x54, 0x81, 0, 7, 0xea, 12, 3, 19, 16, 30};
+    const uint8_t stamp[] = {7, 0xea, 12, 3, 19, 16, 30};
+    assert(lon::clockUpdate(buffer, link, 0x100, stamp) == 16);
+    const uint8_t clock[] = {1, 0x39, 1, 0xff, 1, 0xbc, 0x54, 0x81, 0, 7, 0xea, 12, 3, 19, 16, 30};
     assert(!memcmp(buffer, clock, sizeof clock));
     assert(errorInfo(171) && !errorInfo(65534));
     for (const auto& a : errors) {
@@ -197,13 +200,105 @@ void testMalformedAndUnrelatedTraffic() {
     assert(!receiver.receive(withCrc({1, 0x05, 1, 0xbc, 0, 0x54, 0x5f, 8, 0x81, 0x10})));
 }
 
+using ClockStage = biowin::ActiveLon::ClockStage;
+
+struct ActiveTest {
+    Listener listener{0x54, 1, 60, Profile::BioWin322};
+    biowin::ActiveLon active{{60, 126, 0x54, 1, 1}};
+    const biowin::ClockStamp time{{7, 0xea, 12, 3, 19, 16, 30}};
+
+    Frame poll(uint32_t now, bool connected = true, bool ntp = true, bool fresh = true) {
+        Frame sent;
+        active.poll(now, connected, ntp ? &time : nullptr, listener, [fresh](Signal) { return fresh; },
+                    [&](const uint8_t* d, size_t len) { sent.assign(d, d + len); return true; });
+        return sent;
+    }
+
+    void receive(const Frame& frame, uint32_t now) {
+        lon::Message message;
+        assert(lon::parse(frame.data(), frame.size(), message));
+        active.observe(message, now, &time);
+    }
+
+    void beginClockWrite() {
+        active.queueClock();
+        assert(poll(1000, true, false).empty());
+        assert(active.clockStage() == ClockStage::Queued);
+        assert(poll(1000) == Frame({1, 0x19, 1, 0xfe, 1, 0xbc, 0x54, 0, 0x73, 4}));
+        // The returned timestamp can be uninitialised (all zeroes).
+        receive(session(60, 126, 0x20, {0x33, 4, 0, 0, 0, 0, 0, 0, 0}), 1100);
+        assert(active.clockStage() == ClockStage::CheckBinding);
+        assert(poll(1999).empty());
+        assert(poll(2000) == Frame({1, 0x19, 1, 0xfe, 1, 0xbc, 0x54, 1, 0x68, 2}));
+    }
+};
+
+void testActiveReads() {
+    ActiveTest test;
+    assert(test.poll(1000, false, false, false).empty());
+    assert(test.poll(1000).empty()); // Fresh passive readings need no request.
+    assert(test.poll(1000, true, false, false) ==
+           Frame({1, 0x19, 1, 0xfe, 1, 0xbc, 0x54, 0, 0x73, 0x24}));
+    test.receive(session(60, 90, 0x20, {0x33, 0x24, 0x1c, 0x20}), 1050);
+    test.receive(session(60, 126, 0x20, {0x33, 0x24, 0x1c, 0x20}), 1100);
+    assert(test.poll(1999, true, false, false).empty());
+    assert(test.poll(2000, true, false, false) ==
+           Frame({1, 0x19, 1, 0xfe, 1, 0xbc, 0x54, 1, 0x73, 0x2a}));
+}
+
+void testClockSync() {
+    ActiveTest test;
+    test.beginClockWrite();
+    test.receive(session(60, 90, 0x21, {0x28, 1, 0, 0x4f}), 2050);
+    test.receive(session(60, 126, 0x20, {0x28, 1, 0, 0x4f}), 2060);
+    assert(test.active.clockStage() == ClockStage::CheckBinding);
+    test.receive(session(60, 126, 0x21, {0x28, 1, 0, 0x4f}), 2100);
+    assert(test.poll(3000, true, false).empty());
+    assert(test.poll(3000) == Frame({1, 0x39, 1, 0xfe, 1, 0xbc, 0x54, 0x81, 0,
+                                    7, 0xea, 12, 3, 19, 16, 30}));
+    assert(test.active.clockStage() == ClockStage::ReadBack && !test.active.clockOK());
+    assert(test.poll(4000) == Frame({1, 0x19, 1, 0xfe, 1, 0xbc, 0x54, 2, 0x73, 4}));
+    test.receive(session(60, 90, 0x22, {0x33, 4, 7, 0xea, 12, 3, 19, 16, 33}), 4050);
+    assert(!test.active.clockOK());
+    test.receive(session(60, 126, 0x22, {0x33, 4, 7, 0xea, 12, 3, 19, 16, 33}), 4100);
+    assert(test.active.clockStage() == ClockStage::Verified && test.poll(5000).empty());
+
+    ActiveTest correct;
+    correct.active.queueClock();
+    assert(!correct.poll(1000).empty());
+    correct.receive(session(60, 126, 0x20, {0x33, 4, 7, 0xea, 12, 3, 19, 16, 30}), 1100);
+    assert(correct.active.clockStage() == ClockStage::Current && correct.poll(2000).empty());
+
+    ActiveTest invalid;
+    invalid.beginClockWrite();
+    invalid.receive(session(60, 126, 0x21, {0x28, 0x41, 0, 0x4f}), 2100);
+    assert(invalid.active.clockStage() == ClockStage::InvalidBinding && invalid.poll(3000).empty());
+
+    ActiveTest stale;
+    stale.beginClockWrite();
+    stale.receive(session(60, 126, 0x21, {0x28, 1, 0, 0x4f}), 2800);
+    assert(stale.poll(3000).empty() && stale.active.clockStage() == ClockStage::InvalidBinding);
+
+    ActiveTest wrong;
+    wrong.beginClockWrite();
+    wrong.receive(session(60, 126, 0x21, {0x28, 1, 0, 0x4f}), 2100);
+    assert(!wrong.poll(3000).empty() && !wrong.poll(4000).empty());
+    wrong.receive(session(60, 126, 0x22, {0x33, 4, 7, 0xea, 12, 3, 18, 16, 30}), 4100);
+    assert(wrong.active.clockStage() == ClockStage::Unverified);
+
+    const biowin::ClockStamp midnight{{7, 0xeb, 1, 1, 0, 0, 0}};
+    const uint8_t beforeMidnight[] = {7, 0xea, 12, 31, 23, 59, 57};
+    assert(biowin::clockAgrees(beforeMidnight, sizeof beforeMidnight, midnight));
+}
+
 int main() {
-    static_assert(!ENABLE_TX && !AUTO_CLOCK, "Default firmware must listen without transmitting");
     testExistingProtocol();
     testTrafficWithoutRequests();
     testIndexedAndLearnedValues();
     testConfiguredBioWinBeforeDeviceId();
     testConfigCorrelation();
     testMalformedAndUnrelatedTraffic();
-    std::puts("LON protocol and passive BioWIN decoding tests passed");
+    testActiveReads();
+    testClockSync();
+    std::puts("LON protocol, passive decoding, active reads and clock sync tests passed");
 }

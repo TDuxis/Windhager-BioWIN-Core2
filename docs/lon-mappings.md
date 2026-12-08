@@ -1,6 +1,16 @@
-# Passiv avläsning av BioWIN
+# LON-kommunikation med BioWIN
 
-Core2 lyssnar på LON med `ENABLE_TX=false` och `AUTO_CLOCK=false`. Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapunkt uppdaterar samma visning, MQTT-värde eller larmhistorik oavsett om den kom från ett spontant NV-telegram, ett svar på en NV-poll, ett NV Fetch-svar eller ett känt InfoWIN-svar. NV Fetch-svaret bär sitt index och InfoWIN-svaret bär sitt DAP-ID. Båda kan därför avkodas även om själva förfrågan saknas i inspelningen.
+Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapunkt uppdaterar samma visning, MQTT-värde eller larmhistorik oavsett om den kom från ett spontant NV-telegram, ett svar på en NV-poll, ett NV Fetch-svar eller ett känt InfoWIN-svar. NV Fetch-svaret bär sitt index och InfoWIN-svaret bär sitt DAP-ID. Båda kan därför avkodas även om själva förfrågan saknas i inspelningen.
+
+## Aktiv läsning och tidssättning
+
+`ENABLE_TX=true` använder den testade **M5 Commu Modified**-kopplingen med RX på GPIO13, TX på GPIO19 och DIR på GPIO14. DIR är låg vid sändning och hög vid mottagning. `ENABLE_TX=false` ger passivt läge. Under **System** visar Core2 antalet skickade telegram.
+
+Core2 använder sin egen nodadress `126` och frågar pannnoden efter värden som saknar ett tillräckligt färskt telegram. Den skickar högst en begäran i sekunden, med en begäran i taget, och återanvänder den passiva avkodningen. Sändningen startar när Core2 har sett giltig busstrafik.
+
+Med `AUTO_CLOCK=true` kontrollerar Core2 pannans klocka efter första NTP-synken, en gång per lokal kalenderdag och vid växling mellan sommar- och vintertid. Vid ett misslyckat försök kontrollerar den klockan på nytt tidigast efter 30 minuter. Det går också att välja **Synka pannans klocka** på fliken **System**. Core2 skickar svensk lokal tid enligt `TZ_RULE`.
+
+Core2 läser först pannans `nvoTime` på index `0x04`. Vid en avvikelse större än fem sekunder eller en tom tidsstämpel läser den konfigurationen för tidsingången `nviTimeSet` på index `0x02`. Skrivningen sker om pannan bekräftar att ingången använder selector `0x0100` utan autentisering. Telegrammet riktas till pannnoden. Därefter verifierar Core2 tiden med ett nytt svar från `nvoTime`. Fliken **System** skiljer på redan korrekt tid, verifierad skrivning och utebliven verifiering. InfoWIN har en egen klocka. [LonScans riktade NV-skrivning](https://github.com/g3gg0/LonScan/blob/master/LonScan/DeviceForm.cs) · [Windhagers tidssättningsselector i praktiken](https://www.mikrocontroller.net/topic/353671#6948157)
 
 ## Selectorer och InfoWIN
 

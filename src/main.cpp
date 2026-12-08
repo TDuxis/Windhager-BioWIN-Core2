@@ -15,23 +15,46 @@ bool otaStarted = false;
 #include <PubSubClient.h>
 #include <LittleFS.h>
 #include <time.h>
+#include <esp_sntp.h>
+#include <atomic>
 #include <math.h>
 #include <cstring>
 #include "Config.h"
 #include "Protocol.h"
 #include "Bus.h"
 #include "Errors.h"
+#include "ActiveLon.h"
 Bus bus;Bus* Bus::instance=nullptr;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
+biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
-struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh()const{return isfinite(v)&&uint32_t(millis()-ms)<30000;}} water,flue,power,feed,fault;
+struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
 struct Minute{uint32_t id;float kg;uint16_t sec;};Minute minutes[1440]={};
-struct Alarm{uint16_t code;uint32_t start,end;};Alarm alarms[64]={};unsigned alarmHead=0,alarmCount=0;int current=-1;bool dirty=false;int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastSave=0,lastSample=0,lastPoll=0,lastMqtt=0,lastConnect=0;uint8_t transaction=0,pollIndex=0,expectedIndex=0,expectedTrans=0;bool pending=false;uint32_t requestAt=0;
-uint32_t clockSent=0;int clockGroup=-1;bool syncRequested=false,clockVerified=false;time_t boilerTime=0;uint32_t boilerTimeAt=0;int lastAutoDay=-1;
+struct Alarm{uint16_t code;uint32_t start,end;};Alarm alarms[64]={};unsigned alarmHead=0,alarmCount=0;int current=-1;bool dirty=false;int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastSave=0,lastSample=0,lastMqtt=0,lastConnect=0;
+uint32_t boilerSeconds=0, boilerTimeAt=0, autoAttemptAt=0;
+bool boilerTimeSeen=false;
+int autoPeriod=-1;
+std::atomic<bool> ntpSynced{false};
 uint32_t nowEpoch(){time_t t=time(nullptr);return t>1700000000?t:0;}
 void alarmUpdate(uint16_t c){fault.set(c);if(current==c)return;uint32_t t=nowEpoch();if(current>0&&alarmCount){auto &a=alarms[(alarmHead+63)%64];if(a.code==current&&!a.end)a.end=t?t:1;}current=c;if(c){alarms[alarmHead]={c,t,0};alarmHead=(alarmHead+1)%64;if(alarmCount<64)alarmCount++;}dirty=true;}
-void updateBoilerClock(const uint8_t* d){tm t={};t.tm_year=lon::be(d)-1900;t.tm_mon=d[2]-1;t.tm_mday=d[3];t.tm_hour=d[4];t.tm_min=d[5];t.tm_sec=d[6];t.tm_isdst=-1;time_t reading=mktime(&t);if(reading==time_t(-1))return;boilerTime=reading;boilerTimeAt=millis();if(clockSent&&nowEpoch()&&labs((long)(boilerTime-time(nullptr)))<=5)clockVerified=true;}
+void updateBoilerClock(const uint8_t* data, uint32_t now) {
+    boilerSeconds = unsigned(data[4]) * 3600 + unsigned(data[5]) * 60 + data[6];
+    boilerTimeAt = now;
+    boilerTimeSeen = true;
+}
+
+bool localClock(biowin::ClockStamp& stamp, int* period = nullptr) {
+    if (!ntpSynced.load()) return false;
+    const time_t epoch = nowEpoch();
+    tm local;
+    if (!epoch || !localtime_r(&epoch, &local)) return false;
+    const int year = local.tm_year + 1900;
+    stamp = {{uint8_t(year >> 8), uint8_t(year), uint8_t(local.tm_mon + 1),
+              uint8_t(local.tm_mday), uint8_t(local.tm_hour), uint8_t(local.tm_min), uint8_t(local.tm_sec)}};
+    if (period) *period = 2 * (local.tm_year * 366 + local.tm_yday) + (local.tm_isdst > 0);
+    return biowin::validClock(stamp.bytes, sizeof stamp.bytes);
+}
 uint32_t lastValidLonAt=0;
 bool validLonSeen=false;
 constexpr uint32_t LON_ACTIVITY_TIMEOUT_MS=30000;
@@ -60,11 +83,11 @@ void receive(const uint8_t* frame, size_t length) {
     lon::Message message;
     if (!lon::parse(frame, length, message)) return;
 
-    // This state only schedules our next optional read.
-    if (pending && message.kind == lon::Kind::FetchReply && message.domain == DOMAIN &&
-        message.source == BOILER_NODE && message.sourceSubnet == BOILER_SUBNET &&
-        message.unicast && message.destination == SOURCE_NODE && message.destinationSubnet == 1 &&
-        message.transaction == expectedTrans && message.key == expectedIndex) pending = false;
+    if (bus.canTransmit()) {
+        biowin::ClockStamp stamp;
+        const bool syncBusy = activeLon.clockBusy();
+        activeLon.observe(message, now, syncBusy && localClock(stamp) ? &stamp : nullptr);
+    }
 
     biowin::Reading reading;
     if (!boiler.observe(message, now, reading)) return;
@@ -76,7 +99,7 @@ void receive(const uint8_t* frame, size_t length) {
         case Signal::Feed: feed.set(reading.value); break;
         case Signal::Fault: alarmUpdate(uint16_t(reading.value)); break;
         case Signal::State: updateStatus(reading, now); break;
-        case Signal::Clock: updateBoilerClock(reading.data); break;
+        case Signal::Clock: updateBoilerClock(reading.data, now); break;
         case Signal::Count: break;
     }
 }
@@ -85,9 +108,54 @@ bool loadFile(const char*path){File f=LittleFS.open(path,"r");if(!f||f.size()!=s
 void save(){lastSave=millis();dirty=false;if(!storageOK)return;File f=LittleFS.open("/state.tmp","w");if(!f)return;StoreHeader h={0x42495731,alarmHead,alarmCount,current};bool ok=f.write((uint8_t*)&h,sizeof h)==sizeof h&&f.write((uint8_t*)minutes,sizeof minutes)==sizeof minutes&&f.write((uint8_t*)alarms,sizeof alarms)==sizeof alarms;f.close();if(ok){LittleFS.remove("/state.bak");if(LittleFS.exists("/state.bin"))LittleFS.rename("/state.bin","/state.bak");LittleFS.rename("/state.tmp","/state.bin");}}
 void sample(){uint32_t ms=millis();if(uint32_t(ms-lastSample)<1000)return;uint32_t dt=ms-lastSample;lastSample=ms;uint32_t t=nowEpoch();if(!t||!feed.fresh()||dt>2000)return;uint32_t id=t/60;auto &b=minutes[id%1440];if(b.id!=id)b={id,0,0};if(b.sec<60){b.kg+=feed.v*dt/3600000.f;b.sec++;}}
 float total(unsigned &coverage){coverage=0;float kg=0;uint32_t t=nowEpoch();if(!t)return NAN;uint32_t id=t/60;for(auto &b:minutes)if(b.id<=id&&id-b.id<1440){kg+=b.kg;coverage+=b.sec;}return kg;}
-void doBus(){bus.poll(receive);uint32_t ms=millis();if(!ENABLE_TX||!busOK)return;if(pending&&ms-requestAt>400)pending=false;if(pending||ms-lastPoll<500)return;uint8_t p[24];if(syncRequested&&clockGroup<0){clockGroup=0;syncRequested=false;clockVerified=false;}
- if(clockGroup>=0){time_t t=time(nullptr);if(!nowEpoch()){clockGroup=-1;return;}tm lt;localtime_r(&t,&lt);size_t n=lon::clock(p,SOURCE_NODE,DOMAIN,clockGroup,lt.tm_year+1900,lt.tm_mon+1,lt.tm_mday,lt.tm_hour,lt.tm_min,lt.tm_sec);if(bus.send(p,n)){lastPoll=ms;if(++clockGroup==3){clockGroup=-1;clockSent=ms;}}return;}
- const uint8_t idx=boiler.pollIndex(biowin::Signal(pollIndex));if(!idx)return;size_t n=lon::fetch(p,BOILER_NODE,SOURCE_NODE,DOMAIN,idx,transaction,BOILER_SUBNET);if(bus.send(p,n)){pending=true;expectedIndex=idx;expectedTrans=transaction;requestAt=ms;transaction=(transaction+1)&7;pollIndex=(pollIndex+1)%unsigned(biowin::Signal::Count);lastPoll=ms;}}
+void doBus() {
+    bus.poll(receive);
+    if (!bus.canTransmit()) return;
+    const uint32_t now = millis();
+    biowin::ClockStamp stamp;
+    int period;
+    const bool timeValid = localClock(stamp, &period);
+    const bool active = lonActive();
+    if (AUTO_CLOCK && active && timeValid && !activeLon.clockBusy() &&
+        (period != autoPeriod || (!activeLon.clockOK() && now - autoAttemptAt >= 1800000))) {
+        activeLon.queueClock();
+        autoPeriod = period;
+        autoAttemptAt = now;
+    }
+    const auto fresh = [now](biowin::Signal signal) {
+        constexpr uint32_t age = 15000;
+        using biowin::Signal;
+        switch (signal) {
+            case Signal::Water: return water.fresh(age);
+            case Signal::Flue: return flue.fresh(age);
+            case Signal::Power: return power.fresh(age);
+            case Signal::Feed: return feed.fresh(age);
+            case Signal::Fault: return fault.fresh(age);
+            case Signal::State: return stateSeen && now - stateAt < age;
+            case Signal::Clock: return boilerTimeSeen && now - boilerTimeAt < age;
+            default: return false;
+        }
+    };
+    activeLon.poll(now, active, timeValid ? &stamp : nullptr, boiler, fresh,
+                   [](const uint8_t* frame, size_t length) { return bus.send(frame, length); });
+}
+
+const char* clockStatus() {
+    using Stage = biowin::ActiveLon::ClockStage;
+    switch (activeLon.clockStage()) {
+        case Stage::Queued: return "Klocka: vantar pa NTP";
+        case Stage::CheckTime: return "Klocka: laser pannans tid";
+        case Stage::CheckBinding: return "Klocka: kontrollerar bindning";
+        case Stage::Write: return "Klocka: skickar lokal tid";
+        case Stage::ReadBack: return "Klocka: laser tillbaka";
+        case Stage::Current: return "Klocka: redan ratt";
+        case Stage::Verified: return "Klocka: stallt och verifierat";
+        case Stage::TimedOut: return "Klocka: ingen giltig lasning";
+        case Stage::InvalidBinding: return "Klocka: tidsingang ej bekraftad";
+        case Stage::Unverified: return "Klocka: skrivning ej verifierad";
+        default: return "Klocka: vantar pa synk";
+    }
+}
 void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int size=1){d.setTextSize(size);d.setTextColor(c);d.setCursor(x,y);d.print(s);}
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
 void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
@@ -96,7 +164,10 @@ void alarmText(char*b,size_t n,int code){auto e=code>=0?errorInfo(code):nullptr;
 void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);time_t e=time(nullptr);tm t;if(nowEpoch()){localtime_r(&e,&t);strftime(b,sizeof b,"%H:%M",&t);}else strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
  if(page==0){textAt(d,7,30,stateSeen&&millis()-stateAt<30000?state:"Status okand",UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);if(!fault.fresh())strcpy(b,"Larmstatus okand");else if(!current)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,current);d.fillRoundRect(5,186,310,24,4,current>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,current>0?UI_WHITE:UI_GREEN);}
  else if(page==1){textAt(d,7,29,"Larmlogg (tryck / for att bladdra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmCount)break;auto &a=alarms[(alarmHead+63-off)%64];int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
- else {textAt(d,8,30,ENABLE_TX?"TX aktiv":"TX sparrad i Config.h",ENABLE_TX?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu",(unsigned long)bus.good,(unsigned long)bus.bad);textAt(d,8,48,b);textAt(d,8,66,nowEpoch()?"NTP: tid giltig":"NTP: ingen tid");if(boilerTime&&millis()-boilerTimeAt<30000){time_t bt=boilerTime+(millis()-boilerTimeAt)/1000;tm lt;localtime_r(&bt,&lt);strftime(b,sizeof b,"Panna: %H:%M:%S",&lt);}else strcpy(b,"Panna: ingen aterlasning");textAt(d,8,84,b);textAt(d,8,102,clockVerified?"Klocka: verifierad":clockSent?"Klocka: skickad, ej verifierad":"Klocka: ej skickad",clockVerified?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageOK?"Lagring OK":"Lagring ej tillganglig",storageOK?UI_GREEN:UI_ORANGE);
+ else {textAt(d,8,30,bus.canTransmit()?"TX aktiv":!busOK?"LON: startfel":ENABLE_TX?"TX: startfel":"TX sparrad i Config.h",bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
+  const uint32_t elapsed = millis() - boilerTimeAt;
+  if(boilerTimeSeen && elapsed < 30000){const unsigned seconds=(boilerSeconds+elapsed/1000)%86400;snprintf(b,sizeof b,"Panna: %02u:%02u:%02u",seconds/3600,(seconds/60)%60,seconds%60);}else strcpy(b,"Panna: ingen aterlasning");
+  textAt(d,8,84,b);textAt(d,8,102,clockStatus(),activeLon.clockOK()?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageOK?"Lagring OK":"Lagring ej tillganglig",storageOK?UI_GREEN:UI_ORANGE);
   const String ssid = WiFi.SSID();
   if (ssid.length()) {
     snprintf(b,sizeof b,"WiFi: %s",ssid.c_str());
@@ -105,7 +176,7 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
     textAt(d,8,136,"WiFi: ej ansluten",UI_ORANGE);
   }
   snprintf(b,sizeof b,"SW: %s  Build: %s",BIOWIN_SW_VERSION,__DATE__);textAt(d,8,152,b,UI_WHITE);
-  d.fillRoundRect(5,170,310,36,5,UI_PANEL);textAt(d,15,183,"Synka klocka (grupp 0-2)",UI_WHITE,1);}
+  d.fillRoundRect(5,170,310,36,5,UI_PANEL);textAt(d,15,183,"Synka pannans klocka",bus.canTransmit()?UI_WHITE:UI_GREY,1);}
  const char* tabs[]={"Oversikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
 void updateDisplay() {
   auto &display = M5.Display;
@@ -144,7 +215,7 @@ void publish(const char*key,const char*value){char topic[100];snprintf(topic,siz
 void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeof b,"%.2f",v.v);else strcpy(b,"unknown");publish(k,b);}
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
-void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageOK=LittleFS.begin(false);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
+void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageOK=LittleFS.begin(false);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
 void otaLoop() {
   if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
   if (!otaStarted) {
@@ -175,17 +246,6 @@ void loop() {
   sample();
   const uint32_t ms = millis();
   if (dirty || ms-lastSave > 300000) save();
-  if (AUTO_CLOCK && ENABLE_TX && nowEpoch()) {
-    time_t e = time(nullptr);
-    tm t;
-    localtime_r(&e, &t);
-    const int day = t.tm_year * 366 + t.tm_yday;
-    if (day != lastAutoDay) {
-      lastAutoDay = day;
-      syncRequested = true;
-    }
-  }
-
   auto touch = M5.Touch.getDetail();
   const bool pressed = touch.wasPressed();
   if (pressed) {
@@ -195,8 +255,8 @@ void loop() {
     } else if (page == 1) {
       if (touch.x < 160) scroll = max(0, scroll - 3);
       else scroll = min(max(0, (int)alarmCount - 1), scroll + 3);
-    } else if (page == 2 && touch.y >= 170 && touch.y < 206 && ENABLE_TX && nowEpoch()) {
-      syncRequested = true;
+    } else if (page == 2 && touch.y >= 170 && touch.y < 206 && bus.canTransmit()) {
+      activeLon.queueClock();
     }
   }
 

@@ -6,8 +6,25 @@ namespace lon {
 inline uint16_t crc(const uint8_t* p,size_t n){uint16_t c=0xffff;while(n--){c^=uint16_t(*p++)<<8;for(int i=0;i<8;i++)c=(c&0x8000)?(c<<1)^0x1021:c<<1;}return c^0xffff;}
 inline uint16_t be(const uint8_t*p){return uint16_t(p[0])<<8|p[1];}
 inline bool valid(const uint8_t*p,size_t n){return n>=8&&crc(p,n-2)==be(p+n-2);}
-inline size_t fetch(uint8_t*p,uint8_t node,uint8_t source,uint8_t domain,uint8_t index,uint8_t transaction,uint8_t subnet=1){const uint8_t v[]={1,0x19,1,uint8_t(0x80|source),subnet,uint8_t(0x80|node),domain,uint8_t(transaction&15),0x73,index};memcpy(p,v,sizeof v);return sizeof v;}
-inline size_t clock(uint8_t*p,uint8_t source,uint8_t domain,uint8_t group,int year,int month,int day,int hour,int minute,int sec){const uint8_t v[]={1,0x35,1,uint8_t(0x80|source),group,domain,0x81,0,uint8_t(year>>8),uint8_t(year),uint8_t(month),uint8_t(day),uint8_t(hour),uint8_t(minute),uint8_t(sec)};memcpy(p,v,sizeof v);return sizeof v;}
+struct NodeLink { uint8_t node, source, domain, subnet, sourceSubnet; };
+
+inline size_t nvRequest(uint8_t* frame, NodeLink link, uint8_t command, uint8_t index,
+                        uint8_t transaction) {
+    const uint8_t bytes[] = {1, 0x19, link.sourceSubnet, uint8_t(0x80 | link.source), link.subnet,
+                             uint8_t(0x80 | link.node), link.domain, uint8_t(transaction & 15),
+                             command, index};
+    memcpy(frame, bytes, sizeof bytes);
+    return sizeof bytes;
+}
+
+inline size_t clockUpdate(uint8_t* frame, NodeLink link, uint16_t selector, const uint8_t* stamp) {
+    const uint8_t header[] = {1, 0x39, link.sourceSubnet, uint8_t(0x80 | link.source), link.subnet,
+                              uint8_t(0x80 | link.node), link.domain,
+                              uint8_t(0x80 | (selector >> 8)), uint8_t(selector)};
+    memcpy(frame, header, sizeof header);
+    memcpy(frame + sizeof header, stamp, 7);
+    return sizeof header + 7;
+}
 enum class Kind { NvUpdate, NvPollReply, FetchReply, ConfigRequest, ConfigReply,
                   DeviceId, DapReply, OtherRequest };
 
