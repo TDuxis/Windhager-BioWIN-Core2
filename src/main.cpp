@@ -1,7 +1,5 @@
+#include "FirmwareVersion.h" // Core2-programmets Git-version, genereras av PlatformIO.
 #include <M5Unified.h>
-#ifndef BIOWIN_SW_VERSION
-#define BIOWIN_SW_VERSION "unknown"
-#endif
 #include <WiFi.h>
 #include <ArduinoOTA.h>
 #include <esp_ota_ops.h>
