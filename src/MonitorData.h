@@ -3,10 +3,8 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <time.h>
+#include "AlarmHistory.h"
 #include "Errors.h"
-
-struct Alarm { uint16_t code; uint32_t start, end; };
-constexpr unsigned ALARM_CAPACITY = 64;
 
 inline void stamp(char* buffer, size_t size, uint32_t seconds) {
     time_t epoch = seconds;

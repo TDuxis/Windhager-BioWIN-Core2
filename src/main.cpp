@@ -35,13 +35,18 @@ const char* storageStatus = "Lagring: ej startad";
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
 struct Minute{uint32_t id;float kg;uint16_t sec;};Minute minutes[1440]={};
-Alarm alarms[ALARM_CAPACITY]={};unsigned alarmHead=0,alarmCount=0;int current=-1;bool dirty=false;int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastSave=0,lastSample=0,lastMqtt=0,lastConnect=0;
+AlarmHistory alarmHistory;
+bool confirmFormat=false;
+int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastAlarmSave=0,lastSample=0,lastMqtt=0,lastConnect=0;
 uint32_t boilerSeconds=0, boilerTimeAt=0, autoAttemptAt=0;
 bool boilerTimeSeen=false;
 int autoPeriod=-1;
 std::atomic<bool> ntpSynced{false};
 uint32_t nowEpoch(){time_t t=time(nullptr);return t>1700000000?t:0;}
-void alarmUpdate(uint16_t c){fault.set(c);if(current==c)return;uint32_t t=nowEpoch();if(current>0&&alarmCount){auto &a=alarms[(alarmHead+63)%64];if(a.code==current&&!a.end)a.end=t?t:1;}current=c;if(c){alarms[alarmHead]={c,t,0};alarmHead=(alarmHead+1)%64;if(alarmCount<64)alarmCount++;}dirty=true;}
+void alarmUpdate(uint16_t code) {
+    fault.set(code);
+    if (alarmHistory.active != code) alarmHistory.update(code, nowEpoch());
+}
 void updateBoilerClock(const uint8_t* data, uint32_t now) {
     boilerSeconds = unsigned(data[4]) * 3600 + unsigned(data[5]) * 60 + data[6];
     boilerTimeAt = now;
@@ -107,34 +112,103 @@ void receive(const uint8_t* frame, size_t length) {
         case Signal::Count: break;
     }
 }
+constexpr char STORAGE_LABEL[] = "spiffs";
+constexpr char ALARM_FILE[] = "/alarms.bin";
+constexpr char ALARM_TEMP_FILE[] = "/alarms.tmp";
+constexpr uint32_t LEGACY_STORAGE_MAGIC = 0x42495731;
+constexpr uint32_t ALARM_STORAGE_MAGIC = 0x42494131;
+
+const esp_partition_t* storagePartition() {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
+                                    STORAGE_LABEL);
+}
+
+bool mountStorage() {
+    return LittleFS.begin(false, "/littlefs", 10, STORAGE_LABEL);
+}
+
+bool formatStorage(const esp_partition_t& partition) {
+    if (storageOK) {
+        LittleFS.end();
+        if (esp_littlefs_mounted(STORAGE_LABEL)) {
+            storageStatus = "Lagring: kunde ej stangas";
+            return false;
+        }
+    }
+    const esp_err_t formatted = esp_littlefs_format_partition(&partition);
+    storageOK = mountStorage();
+    if (formatted != ESP_OK) {
+        Serial.printf("LittleFS format failed: %s\n", esp_err_to_name(formatted));
+        storageStatus = "Lagring: formatering misslyckades";
+        return false;
+    }
+    storageStatus = storageOK ? "Lagring OK (formaterad)" : "Lagring: LittleFS startfel";
+    return true;
+}
+
 const char* startStorage() {
-    constexpr char label[] = "spiffs";
-    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                                    ESP_PARTITION_SUBTYPE_DATA_SPIFFS, label);
+    const auto* partition = storagePartition();
     if (!partition) return "Lagring: partition saknas";
 
-    const auto mount = [&] { return LittleFS.begin(false, "/littlefs", 10, label); };
-    storageOK = mount();
+    storageOK = mountStorage();
     if (storageOK) return "Lagring OK";
     if (partition->encrypted) return "Lagring: krypterad partition";
 
     const auto contents = storage::inspect(partition->size, [&](size_t offset, uint8_t* data, size_t length) {
         return esp_partition_read_raw(partition, offset, data, length) == ESP_OK;
     });
-    if (contents == storage::Contents::Data) return "Lagring: befintliga data skyddade";
+    if (contents == storage::Contents::Data) return "Lagring: innehaller data";
     if (contents == storage::Contents::Unreadable) return "Lagring: flash kan ej lasas";
-    const esp_err_t formatted = esp_littlefs_format_partition(partition);
-    if (formatted != ESP_OK) {
-        Serial.printf("LittleFS format failed: %s\n", esp_err_to_name(formatted));
-        return "Lagring: formatering misslyckades";
-    }
-    storageOK = mount();
-    return storageOK ? "Lagring OK (initierad)" : "Lagring: LittleFS startfel";
+    const bool formatted = formatStorage(*partition);
+    return formatted && storageOK ? "Lagring OK (initierad)" : storageStatus;
 }
 
 struct StoreHeader{uint32_t magic,head,count;int32_t active;};
-bool loadFile(const char*path){File f=LittleFS.open(path,"r");if(!f||f.size()!=sizeof(StoreHeader)+sizeof minutes+sizeof alarms)return false;StoreHeader h;if(f.read((uint8_t*)&h,sizeof h)!=sizeof h||h.magic!=0x42495731||h.head>=64||h.count>64)return false;if(f.read((uint8_t*)minutes,sizeof minutes)!=sizeof minutes||f.read((uint8_t*)alarms,sizeof alarms)!=sizeof alarms)return false;alarmHead=h.head;alarmCount=h.count;current=h.active;return true;}
-void save(){lastSave=millis();dirty=false;if(!storageOK)return;File f=LittleFS.open("/state.tmp","w");if(!f)return;StoreHeader h={0x42495731,alarmHead,alarmCount,current};bool ok=f.write((uint8_t*)&h,sizeof h)==sizeof h&&f.write((uint8_t*)minutes,sizeof minutes)==sizeof minutes&&f.write((uint8_t*)alarms,sizeof alarms)==sizeof alarms;f.close();if(ok){LittleFS.remove("/state.bak");if(LittleFS.exists("/state.bin"))LittleFS.rename("/state.bin","/state.bak");LittleFS.rename("/state.tmp","/state.bin");}}
+bool readAlarms(const char* path, AlarmHistory& loaded, bool legacy) {
+    File file = LittleFS.open(path, "r");
+    // Older versions stored the pellets minute buckets before the alarm entries.
+    const size_t offset = sizeof(StoreHeader) + (legacy ? sizeof minutes : 0);
+    if (!file || file.size() != offset + sizeof loaded.entries) return false;
+    StoreHeader header;
+    if (file.read(reinterpret_cast<uint8_t*>(&header), sizeof header) != sizeof header ||
+        header.magic != (legacy ? LEGACY_STORAGE_MAGIC : ALARM_STORAGE_MAGIC) ||
+        header.head >= ALARM_CAPACITY || header.count > ALARM_CAPACITY ||
+        header.active < -1 || header.active > UINT16_MAX) return false;
+    if (!file.seek(offset) || file.read(reinterpret_cast<uint8_t*>(loaded.entries), sizeof loaded.entries)
+                            != sizeof loaded.entries) return false;
+    loaded.head = header.head;
+    loaded.count = header.count;
+    loaded.active = header.active;
+    if (loaded.active > 0 && (!loaded.count || loaded.newest(0).code != loaded.active ||
+                              loaded.newest(0).end)) return false;
+    return true;
+}
+
+void loadAlarms() {
+    AlarmHistory loaded;
+    if (readAlarms(ALARM_FILE, loaded, false) || readAlarms("/state.bin", loaded, true) ||
+        readAlarms("/state.bak", loaded, true)) alarmHistory = loaded;
+}
+
+void saveAlarms() {
+    if (!storageOK || !alarmHistory.dirty) return;
+    lastAlarmSave = millis();
+    File file = LittleFS.open(ALARM_TEMP_FILE, "w");
+    if (!file) return;
+    const StoreHeader header = {ALARM_STORAGE_MAGIC, alarmHistory.head, alarmHistory.count, alarmHistory.active};
+    const bool written = file.write(reinterpret_cast<const uint8_t*>(&header), sizeof header) == sizeof header &&
+        file.write(reinterpret_cast<const uint8_t*>(alarmHistory.entries), sizeof alarmHistory.entries)
+            == sizeof alarmHistory.entries;
+    file.close();
+    if (!written) return;
+    AlarmHistory saved;
+    if (readAlarms(ALARM_TEMP_FILE, saved, false) &&
+        saved.head == alarmHistory.head && saved.count == alarmHistory.count &&
+        saved.active == alarmHistory.active &&
+        !std::memcmp(saved.entries, alarmHistory.entries, sizeof saved.entries) &&
+        LittleFS.rename(ALARM_TEMP_FILE, ALARM_FILE)) alarmHistory.dirty = false;
+}
+
 void sample(){uint32_t ms=millis();if(uint32_t(ms-lastSample)<1000)return;uint32_t dt=ms-lastSample;lastSample=ms;uint32_t t=nowEpoch();if(!t||!feed.fresh()||dt>2000)return;uint32_t id=t/60;auto &b=minutes[id%1440];if(b.id!=id)b={id,0,0};if(b.sec<60){b.kg+=feed.v*dt/3600000.f;b.sec++;}}
 float total(unsigned &coverage){coverage=0;float kg=0;uint32_t t=nowEpoch();if(!t)return NAN;uint32_t id=t/60;for(auto &b:minutes)if(b.id<=id&&id-b.id<1440){kg+=b.kg;coverage+=b.sec;}return kg;}
 void doBus() {
@@ -195,7 +269,7 @@ const char* boilerState() {
     return stateSeen && millis() - stateAt < 30000 ? state : "Status okand";
 }
 
-int activeAlarm() { return fault.fresh() ? current : -1; }
+int activeAlarm() { return fault.fresh() ? alarmHistory.active : -1; }
 
 bool formatBoilerTime(char* buffer, size_t length) {
     const uint32_t elapsed = millis() - boilerTimeAt;
@@ -248,9 +322,9 @@ void webLoop() {
     snapshot.goodFrames = bus.good;
     snapshot.badFrames = bus.bad;
     snapshot.sentFrames = bus.txCount;
-    snapshot.alarmCount = alarmCount;
+    snapshot.alarmCount = alarmHistory.count;
     for (unsigned i = 0; i < snapshot.alarmCount; ++i) {
-        snapshot.alarms[i] = alarms[(alarmHead + ALARM_CAPACITY - 1 - i) % ALARM_CAPACITY];
+        snapshot.alarms[i] = alarmHistory.newest(i);
     }
 
     if (web.running()) web.update(snapshot);
@@ -268,8 +342,8 @@ void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int siz
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
 void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
 void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);if(!formatLocalTime(b,sizeof b))strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
- if(page==0){textAt(d,7,30,boilerState(),UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);const int alarm=activeAlarm();if(alarm<0)strcpy(b,"Larmstatus okand");else if(!alarm)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,alarm);d.fillRoundRect(5,186,310,24,4,current>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,current>0?UI_WHITE:UI_GREEN);}
- else if(page==1){textAt(d,7,29,"Larmlogg (tryck / for att bladdra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmCount)break;auto &a=alarms[(alarmHead+63-off)%64];int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
+ if(page==0){textAt(d,7,30,boilerState(),UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);const int alarm=activeAlarm();if(alarm<0)strcpy(b,"Larmstatus okand");else if(!alarm)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,alarm);d.fillRoundRect(5,186,310,24,4,alarmHistory.active>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,alarmHistory.active>0?UI_WHITE:UI_GREEN);}
+ else if(page==1){textAt(d,7,29,"Larmlogg (tryck / for att bladdra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmHistory.count)break;const auto& a=alarmHistory.newest(off);int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
  else {textAt(d,8,30,txStatus(),bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
   char clock[9];
   if(formatBoilerTime(clock,sizeof clock))snprintf(b,sizeof b,"Panna: %s",clock);else strcpy(b,"Panna: ingen aterlasning");
@@ -282,7 +356,14 @@ void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN
     textAt(d,8,136,"WiFi: ej ansluten",UI_ORANGE);
   }
   snprintf(b,sizeof b,"SW: %s  Build: %s",BIOWIN_SW_VERSION,__DATE__);textAt(d,8,152,b,UI_WHITE);
-  d.fillRoundRect(5,170,310,36,5,UI_PANEL);textAt(d,15,183,"Synka pannans klocka",bus.canTransmit()?UI_WHITE:UI_GREY,1);}
+  if(confirmFormat){
+    textAt(d,8,168,"Raderar filer i lagringspartitionen",UI_ORANGE);
+    d.fillRoundRect(5,182,151,27,5,0x7800);textAt(d,13,191,"Radera och formatera",UI_WHITE);
+    d.fillRoundRect(164,182,151,27,5,UI_PANEL);textAt(d,172,191,"Avbryt",UI_WHITE);
+  }else{
+    d.fillRoundRect(5,170,151,36,5,UI_PANEL);textAt(d,13,183,"Synka pannans klocka",bus.canTransmit()?UI_WHITE:UI_GREY);
+    d.fillRoundRect(164,170,151,36,5,UI_PANEL);textAt(d,172,183,"Formatera lagring",UI_WHITE);
+  }}
  const char* tabs[]={"Oversikt","Larmlogg","System"};for(int i=0;i<3;i++){d.fillRect(i*107,214,106,26,page==i?0x3a6a:UI_PANEL);textAt(d,i*107+10,223,tabs[i],UI_WHITE);}}
 void updateDisplay() {
   auto &display = M5.Display;
@@ -317,11 +398,27 @@ void updateDisplay() {
   firstFrame = false;
 }
 
+void requestStorageFormat() {
+    const auto* partition = storagePartition();
+    if (!partition) storageStatus = "Lagring: partition saknas";
+    else if (partition->encrypted) storageStatus = "Lagring: krypterad partition";
+    else {
+        storageStatus = "Lagring: formaterar...";
+        updateDisplay();
+        if (formatStorage(*partition)) {
+            alarmHistory = AlarmHistory{};
+            fault = Value{};
+            scroll = 0;
+        }
+    }
+    Serial.println(storageStatus);
+}
+
 void publish(const char*key,const char*value){char topic[100];snprintf(topic,sizeof topic,"%s/%s",MQTT_BASE,key);mqtt.publish(topic,value,true);}
 void pubVal(const char*k,const Value&v){char b[32];if(v.fresh())snprintf(b,sizeof b,"%.2f",v.v);else strcpy(b,"unknown");publish(k,b);}
 void mqttLoop(){if(!MQTT_HOST[0]||WiFi.status()!=WL_CONNECTED)return;uint32_t ms=millis();if(!mqtt.connected()){if(ms-lastConnect<15000)return;lastConnect=ms;char id[32];snprintf(id,sizeof id,"biowin-%08lx",(unsigned long)ESP.getEfuseMac());mqtt.connect(id,MQTT_USER,MQTT_PASSWORD);return;}mqtt.loop();if(ms-lastMqtt<10000)return;lastMqtt=ms;pubVal("water_c",water);pubVal("flue_c",flue);pubVal("power_pct",power);pubVal("feed_kg_h",feed);pubVal("fault",fault);publish("status",stateSeen&&ms-stateAt<30000?state:"unknown");unsigned cov;float kg=total(cov);char b[32];if(cov)snprintf(b,sizeof b,"%.3f",kg);else strcpy(b,"unknown");publish("pellets_24h_kg",b);snprintf(b,sizeof b,"%u",cov/864);publish("coverage_pct",b);}
 // The Core2 starts in landscape with its touch buttons below the display.
-void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK&&!loadFile("/state.bin"))loadFile("/state.bak");busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
+void setup(){auto cfg=M5.config();M5.begin(cfg);Serial.begin(115200);storageStatus=startStorage();Serial.println(storageStatus);if(storageOK)loadAlarms();busOK=bus.begin();WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);if(WIFI_SSID[0])WiFi.begin(WIFI_SSID,WIFI_PASSWORD);sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});configTzTime(TZ_RULE,"se.pool.ntp.org","pool.ntp.org");mqtt.setServer(MQTT_HOST,MQTT_PORT);mqtt.setSocketTimeout(1);lastDisplayCheck=lastSample=millis();updateDisplay();}
 void otaLoop() {
   if (WiFi.status() != WL_CONNECTED || strlen(OTA_PASSWORD) < 12) return;
   if (!otaStarted) {
@@ -333,7 +430,7 @@ void otaLoop() {
     ArduinoOTA.setHostname(OTA_HOSTNAME);
     ArduinoOTA.setPassword(OTA_PASSWORD);
     ArduinoOTA.onStart([]() {
-      if (ArduinoOTA.getCommand() == U_FLASH) save();
+      if (ArduinoOTA.getCommand() == U_FLASH) saveAlarms();
       Serial.println("OTA start");
     });
     ArduinoOTA.onEnd([]() { Serial.println("OTA complete"); });
@@ -351,18 +448,29 @@ void loop() {
   doBus();
   sample();
   const uint32_t ms = millis();
-  if (dirty || ms-lastSave > 300000) save();
+  if (storageOK && alarmHistory.dirty && ms-lastAlarmSave >= 1000) saveAlarms();
   auto touch = M5.Touch.getDetail();
   const bool pressed = touch.wasPressed();
   if (pressed) {
     if (touch.y >= 214) {
       page = min(2, touch.x / 107);
       scroll = 0;
+      confirmFormat = false;
     } else if (page == 1) {
       if (touch.x < 160) scroll = max(0, scroll - 3);
-      else scroll = min(max(0, (int)alarmCount - 1), scroll + 3);
-    } else if (page == 2 && touch.y >= 170 && touch.y < 206 && bus.canTransmit()) {
-      activeLon.queueClock();
+      else scroll = min(max(0, (int)alarmHistory.count - 1), scroll + 3);
+    } else if (page == 2) {
+      if (confirmFormat && touch.y >= 182 && touch.y < 209) {
+        if (touch.x >= 5 && touch.x < 156) {
+          confirmFormat = false;
+          requestStorageFormat();
+        } else if (touch.x >= 164 && touch.x < 315) {
+          confirmFormat = false;
+        }
+      } else if (!confirmFormat && touch.y >= 170 && touch.y < 206) {
+        if (touch.x >= 164 && touch.x < 315) confirmFormat = true;
+        else if (touch.x >= 5 && touch.x < 156 && bus.canTransmit()) activeLon.queueClock();
+      }
     }
   }
 

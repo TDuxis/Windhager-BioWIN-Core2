@@ -6,7 +6,9 @@ Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapun
 
 Öppna `http://biowin-core2.local` från samma lokala nätverk som Core2. Sidan visar översikt, larmlogg och systemstatus och uppdateras automatiskt. Webbvisningen har läsbehörighet. Manuell synk av pannans klocka görs på Core2:s pekskärm.
 
-Core2 använder LittleFS i det interna flashminnet för larmloggen och pelletsunderlaget. Om filsystemet saknas vid start formateras partitionen bara efter att hela området har kunnat läsas och visat sig vara tomt. Vid befintliga data eller läsfel behålls innehållet och orsaken visas under **System**.
+Core2 använder LittleFS i den interna flashen för larmloggen. Ett nytt eller avslutat larm sparas när loggen ändras. Tidigare larmposter läses även från äldre sparfiler. Pelletsunderlag och datatäckning byggs upp på nytt i arbetsminnet efter omstart.
+
+**System → Formatera lagring → Radera och formatera** på Core2:s pekskärm raderar innehållet i lagringspartitionen, inklusive larmloggen. Knappen **Avbryt** lämnar filerna kvar. En tom partition kan initialiseras automatiskt vid start.
 
 ## Aktiv läsning och tidssättning
 
