@@ -18,6 +18,18 @@ inline const char* burnerState(uint16_t code) {
     }
 }
 
+inline bool formatBurnerState(char* output, size_t capacity, uint16_t code) {
+    if (const char* label = burnerState(code)) {
+        snprintf(output, capacity, "%s", label);
+    } else if ((code & 0xff00) == 0x0500) {
+        // The published 0x05 phase covers both full load and modulation.
+        snprintf(output, capacity, "Effektdrift (%04X)", unsigned(code));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 enum class NvType { Raw, Time, Count, CentiC, Kelvin, Level, Percent, Rpm, Mass, Feed,
                     Hours, Switch, BurnerState, Alarm };
 
@@ -159,10 +171,7 @@ inline void formatParameter(char* output, size_t capacity, NvType type, const Pa
                 }
                 break;
             case NvType::BurnerState:
-                if (const char* name = burnerState(value)) {
-                    snprintf(output, capacity, "%s", name);
-                    return;
-                }
+                if (formatBurnerState(output, capacity, value)) return;
                 break;
             default: break;
         }

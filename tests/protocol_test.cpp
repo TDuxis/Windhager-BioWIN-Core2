@@ -321,6 +321,15 @@ void testParametersAndStatus() {
     state.data[1] = 1;
     biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
     assert(!strcmp(text, "Tändning"));
+    state.data[0] = 5;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Full effekt"));
+    state.data[1] = 2;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Modulering"));
+    state.data[1] = 3;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Effektdrift (0503)"));
     assert(!strcmp(biowin::burnerState(0x0601), "Eftergång"));
     const auto* alarm = errorInfo(133);
     assert(alarm && !strcmp(alarm->text, "Överhettningsskydd utlöst"));

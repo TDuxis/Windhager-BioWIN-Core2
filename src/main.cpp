@@ -78,18 +78,14 @@ void updateStatus(const biowin::Reading& reading, uint32_t now) {
     if (reading.displayState) {
         snprintf(state, sizeof state, "Status %c%c %u", isPrintable(data[0]) ? data[0] : '?',
                  isPrintable(data[1]) ? data[1] : '?', unsigned(data[3]));
-    } else {
-        const char* label = reading.len == 2 ? biowin::burnerState(lon::be(data)) : nullptr;
-        if (label) snprintf(state, sizeof state, "%s", label);
-        else {
-            const size_t prefixLength = snprintf(state, sizeof state, "Okänd: ");
-            const size_t shown = reading.len < 5 ? reading.len : 5;
-            for (size_t i = 0; i < shown; ++i) {
-                const size_t offset = prefixLength + 2 * i;
-                snprintf(state + offset, sizeof state - offset, "%02X", unsigned(data[i]));
-            }
-            if (reading.len > shown) strcat(state, "...");
+    } else if (reading.len != 2 || !biowin::formatBurnerState(state, sizeof state, lon::be(data))) {
+        const size_t prefixLength = snprintf(state, sizeof state, "Okänd: ");
+        const size_t shown = reading.len < 5 ? reading.len : 5;
+        for (size_t i = 0; i < shown; ++i) {
+            const size_t offset = prefixLength + 2 * i;
+            snprintf(state + offset, sizeof state - offset, "%02X", unsigned(data[i]));
         }
+        if (reading.len > shown) strcat(state, "...");
     }
     stateAt = now;
     stateSeen = true;
