@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #include <esp_ota_ops.h>
 #if __has_include("OTACredentials.h")
 #include "OTACredentials.h"
@@ -20,16 +21,17 @@ bool otaStarted = false;
 #include "Config.h"
 #include "Protocol.h"
 #include "Bus.h"
-#include "Errors.h"
 #include "ActiveLon.h"
+#include "MonitorWeb.h"
 Bus bus;Bus* Bus::instance=nullptr;
+MonitorWeb web;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
 struct Minute{uint32_t id;float kg;uint16_t sec;};Minute minutes[1440]={};
-struct Alarm{uint16_t code;uint32_t start,end;};Alarm alarms[64]={};unsigned alarmHead=0,alarmCount=0;int current=-1;bool dirty=false;int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastSave=0,lastSample=0,lastMqtt=0,lastConnect=0;
+Alarm alarms[ALARM_CAPACITY]={};unsigned alarmHead=0,alarmCount=0;int current=-1;bool dirty=false;int page=0,scroll=0;uint32_t lastDisplayCheck=0,lastSave=0,lastSample=0,lastMqtt=0,lastConnect=0;
 uint32_t boilerSeconds=0, boilerTimeAt=0, autoAttemptAt=0;
 bool boilerTimeSeen=false;
 int autoPeriod=-1;
@@ -154,17 +156,93 @@ const char* clockStatus() {
         default: return "Klocka: vantar pa synk";
     }
 }
+
+const char* txStatus() {
+    return bus.canTransmit() ? "TX aktiv" : !busOK ? "LON: startfel" :
+           ENABLE_TX ? "TX: startfel" : "TX sparrad i Config.h";
+}
+
+const char* boilerState() {
+    return stateSeen && millis() - stateAt < 30000 ? state : "Status okand";
+}
+
+int activeAlarm() { return fault.fresh() ? current : -1; }
+
+bool formatBoilerTime(char* buffer, size_t length) {
+    const uint32_t elapsed = millis() - boilerTimeAt;
+    if (!boilerTimeSeen || elapsed >= 30000) return false;
+    const unsigned seconds = (boilerSeconds + elapsed / 1000) % 86400;
+    snprintf(buffer, length, "%02u:%02u:%02u", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    return true;
+}
+
+bool formatLocalTime(char* buffer, size_t length) {
+    const time_t epoch = nowEpoch();
+    tm local;
+    if (!epoch || !localtime_r(&epoch, &local)) return false;
+    return strftime(buffer, length, "%H:%M", &local) != 0;
+}
+
+void webLoop() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    static uint32_t updatedAt = 0;
+    static bool advertised = false;
+    const uint32_t now = millis();
+    if (updatedAt && now - updatedAt < (web.running() ? 1000u : 5000u)) return;
+    updatedAt = now;
+
+    MonitorData snapshot{};
+    snapshot.water = water.fresh() ? water.v : NAN;
+    snapshot.flue = flue.fresh() ? flue.v : NAN;
+    snapshot.power = power.fresh() ? power.v : NAN;
+    snapshot.feed = feed.fresh() ? feed.v : NAN;
+    unsigned coverage;
+    const float kg = total(coverage);
+    snapshot.pellets = coverage ? kg : NAN;
+    snapshot.coverage = coverage / 864;
+    snapshot.alarm = activeAlarm();
+    snapshot.txStatus = txStatus();
+    snapshot.clockStatus = clockStatus();
+    snapshot.version = BIOWIN_SW_VERSION;
+    snapshot.buildDate = __DATE__;
+    snprintf(snapshot.state, sizeof snapshot.state, "%s", boilerState());
+    formatLocalTime(snapshot.time, sizeof snapshot.time);
+    formatBoilerTime(snapshot.boilerTime, sizeof snapshot.boilerTime);
+    const String ssid = WiFi.SSID();
+    snprintf(snapshot.ssid, sizeof snapshot.ssid, "%s", ssid.c_str());
+    snapshot.wifi = true;
+    snapshot.lon = lonActive();
+    snapshot.ntp = ntpSynced.load();
+    snapshot.storage = storageOK;
+    snapshot.clockVerified = activeLon.clockOK();
+    snapshot.goodFrames = bus.good;
+    snapshot.badFrames = bus.bad;
+    snapshot.sentFrames = bus.txCount;
+    snapshot.alarmCount = alarmCount;
+    for (unsigned i = 0; i < snapshot.alarmCount; ++i) {
+        snapshot.alarms[i] = alarms[(alarmHead + ALARM_CAPACITY - 1 - i) % ALARM_CAPACITY];
+    }
+
+    if (web.running()) web.update(snapshot);
+    else if (!web.begin(snapshot)) {
+        Serial.println("Web server start failed");
+        return;
+    }
+    if (!advertised && (otaStarted || MDNS.begin(OTA_HOSTNAME))) {
+        advertised = MDNS.addService("http", "tcp", 80);
+        if (advertised) Serial.printf("Web ready: http://%s.local\n", OTA_HOSTNAME);
+    }
+}
+
 void textAt(lgfx::LGFXBase &d,int x,int y,const char*s,uint16_t c=0xffff,int size=1){d.setTextSize(size);d.setTextColor(c);d.setCursor(x,y);d.print(s);}
 constexpr uint16_t UI_BG=0x10c3,UI_PANEL=0x2145,UI_WHITE=0xffff,UI_GREY=0xbdf7,UI_GREEN=0x6f91,UI_BLUE=0x6e9f,UI_ORANGE=0xfd46,UI_RED=0xf986;
 void tile(lgfx::LGFXBase &d,int x,int y,const char*title,const Value &v,const char*unit,uint16_t c){d.fillRoundRect(x,y,151,53,5,UI_PANEL);textAt(d,x+7,y+6,title,UI_GREY);char b[32];if(v.fresh())snprintf(b,sizeof b,"%.1f %s",v.v,unit);else strcpy(b,"--");textAt(d,x+7,y+23,b,c,2);}
-void stamp(char*b,size_t n,uint32_t t){if(t<=1){snprintf(b,n,"Tid okand");return;}time_t e=t;tm tmv;localtime_r(&e,&tmv);strftime(b,n,"%d/%m %H:%M",&tmv);}
-void alarmText(char*b,size_t n,int code){auto e=code>=0?errorInfo(code):nullptr;if(e)snprintf(b,n,"%s %03d %s",e->type,code,e->text);else snprintf(b,n,"Ravarde %d (0x%04X)",code,code);}
-void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);time_t e=time(nullptr);tm t;if(nowEpoch()){localtime_r(&e,&t);strftime(b,sizeof b,"%H:%M",&t);}else strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
- if(page==0){textAt(d,7,30,stateSeen&&millis()-stateAt<30000?state:"Status okand",UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);if(!fault.fresh())strcpy(b,"Larmstatus okand");else if(!current)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,current);d.fillRoundRect(5,186,310,24,4,current>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,current>0?UI_WHITE:UI_GREEN);}
+void draw(lgfx::LGFXBase &d){d.fillScreen(UI_BG);char b[96];textAt(d,6,5,"BioWIN Exklusiv",UI_WHITE,2);textAt(d,190,8,WiFi.status()==WL_CONNECTED?"WiFi":"--",UI_GREEN);textAt(d,225,8,lonActive()?"LON":"--",lonActive()?UI_GREEN:UI_GREY);if(!formatLocalTime(b,sizeof b))strcpy(b,"--:--");textAt(d,280,8,b);d.drawFastHLine(0,23,320,UI_PANEL);
+ if(page==0){textAt(d,7,30,boilerState(),UI_GREEN,2);if(power.fresh())snprintf(b,sizeof b,"%.0f%%",power.v);else strcpy(b,"--%");textAt(d,260,30,b,UI_GREEN,2);d.fillRect(7,50,306,5,UI_PANEL);if(power.fresh())d.fillRect(7,50,(int)(306*power.v/100),5,UI_GREEN);tile(d,5,60,"Panntemperatur",water,"C",UI_BLUE);tile(d,164,60,"Rokgastemperatur",flue,"C",UI_ORANGE);unsigned cov;float kg=total(cov);Value sum;if(cov)sum.set(kg);tile(d,5,117,"Pellets 24h (berakn.)",sum,"kg",UI_WHITE);tile(d,164,117,"Pellets berakn.",feed,"kg/h",UI_WHITE);snprintf(b,sizeof b,"Datatackning %u%%",cov/864);textAt(d,8,174,b,UI_GREY);const int alarm=activeAlarm();if(alarm<0)strcpy(b,"Larmstatus okand");else if(!alarm)strcpy(b,"Inga aktiva larm");else alarmText(b,sizeof b,alarm);d.fillRoundRect(5,186,310,24,4,current>0?0x7800:UI_PANEL);b[50]=0;textAt(d,9,194,b,current>0?UI_WHITE:UI_GREEN);}
  else if(page==1){textAt(d,7,29,"Larmlogg (tryck / for att bladdra)",UI_GREY);for(int i=0;i<3;i++){unsigned off=scroll+i;if(off>=alarmCount)break;auto &a=alarms[(alarmHead+63-off)%64];int y=46+i*51;d.fillRoundRect(5,y,310,48,4,UI_PANEL);alarmText(b,sizeof b,a.code);textAt(d,10,y+4,b,a.end?UI_WHITE:UI_RED);char s[24],f[24];stamp(s,sizeof s,a.start);stamp(f,sizeof f,a.end);snprintf(b,sizeof b,"%s - %s",s,a.end?f:"aktivt");textAt(d,10,y+21,b,UI_GREY);}}
- else {textAt(d,8,30,bus.canTransmit()?"TX aktiv":!busOK?"LON: startfel":ENABLE_TX?"TX: startfel":"TX sparrad i Config.h",bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
-  const uint32_t elapsed = millis() - boilerTimeAt;
-  if(boilerTimeSeen && elapsed < 30000){const unsigned seconds=(boilerSeconds+elapsed/1000)%86400;snprintf(b,sizeof b,"Panna: %02u:%02u:%02u",seconds/3600,(seconds/60)%60,seconds%60);}else strcpy(b,"Panna: ingen aterlasning");
+ else {textAt(d,8,30,txStatus(),bus.canTransmit()?UI_GREEN:UI_ORANGE);snprintf(b,sizeof b,"CRC OK: %lu  Fel: %lu  TX: %lu",(unsigned long)bus.good,(unsigned long)bus.bad,(unsigned long)bus.txCount);textAt(d,8,48,b);textAt(d,8,66,ntpSynced.load()?"NTP: tid giltig":"NTP: vantar pa tid");
+  char clock[9];
+  if(formatBoilerTime(clock,sizeof clock))snprintf(b,sizeof b,"Panna: %s",clock);else strcpy(b,"Panna: ingen aterlasning");
   textAt(d,8,84,b);textAt(d,8,102,clockStatus(),activeLon.clockOK()?UI_GREEN:UI_ORANGE);textAt(d,8,120,storageOK?"Lagring OK":"Lagring ej tillganglig",storageOK?UI_GREEN:UI_ORANGE);
   const String ssid = WiFi.SSID();
   if (ssid.length()) {
@@ -259,6 +337,7 @@ void loop() {
   }
 
   mqttLoop();
+  webLoop();
   if (pressed || ms-lastDisplayCheck >= 1000) {
     updateDisplay();
     lastDisplayCheck = ms;

@@ -2,6 +2,10 @@
 
 Standardadressen är domän `0x54`, subnät `1`, pannnod `60`. En giltig datapunkt uppdaterar samma visning, MQTT-värde eller larmhistorik oavsett om den kom från ett spontant NV-telegram, ett svar på en NV-poll, ett NV Fetch-svar eller ett känt InfoWIN-svar. NV Fetch-svaret bär sitt index och InfoWIN-svaret bär sitt DAP-ID. Båda kan därför avkodas även om själva förfrågan saknas i inspelningen.
 
+## Webbvisning
+
+Öppna `http://biowin-core2.local` från samma lokala nätverk som Core2. Sidan visar översikt, larmlogg och systemstatus och uppdateras automatiskt. Webbvisningen har läsbehörighet. Manuell synk av pannans klocka görs på Core2:s pekskärm.
+
 ## Aktiv läsning och tidssättning
 
 `ENABLE_TX=true` använder den testade **M5 Commu Modified**-kopplingen med RX på GPIO13, TX på GPIO19 och DIR på GPIO14. DIR är låg vid sändning och hög vid mottagning. `ENABLE_TX=false` ger passivt läge. Under **System** visar Core2 antalet skickade telegram.

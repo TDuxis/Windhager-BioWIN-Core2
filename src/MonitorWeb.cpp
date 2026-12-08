@@ -1,0 +1,136 @@
+#include "MonitorWeb.h"
+#include "MonitorPage.h"
+#include <cJSON.h>
+#include <cmath>
+#include <freertos/task.h>
+
+namespace {
+bool addValue(cJSON* object, const char* name, float value) {
+    return std::isfinite(value) ? cJSON_AddNumberToObject(object, name, value) != nullptr
+                                : cJSON_AddNullToObject(object, name) != nullptr;
+}
+
+esp_err_t sendJson(httpd_req_t* request, cJSON* root, bool complete) {
+    char* body = complete ? cJSON_PrintUnformatted(root) : nullptr;
+    cJSON_Delete(root);
+    if (!body) return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Status unavailable");
+    httpd_resp_set_type(request, "application/json");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t result = httpd_resp_sendstr(request, body);
+    cJSON_free(body);
+    return result;
+}
+}
+
+bool MonitorWeb::begin(const MonitorData& snapshot) {
+    if (running()) return true;
+    if (!lock) lock = xSemaphoreCreateMutex();
+    if (!lock) return false;
+    update(snapshot);
+
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.core_id = 0;
+    config.stack_size = 6144;
+    config.max_open_sockets = 3;
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 2;
+    config.send_wait_timeout = 2;
+    if (httpd_start(&server, &config) != ESP_OK) return false;
+
+    httpd_uri_t page = {};
+    page.uri = "/";
+    page.method = HTTP_GET;
+    page.handler = servePage;
+    page.user_ctx = this;
+    httpd_uri_t status = page;
+    status.uri = "/api/status";
+    status.handler = serveStatus;
+    httpd_uri_t alarms = page;
+    alarms.uri = "/api/alarms";
+    alarms.handler = serveAlarms;
+    if (httpd_register_uri_handler(server, &page) != ESP_OK ||
+        httpd_register_uri_handler(server, &status) != ESP_OK ||
+        httpd_register_uri_handler(server, &alarms) != ESP_OK) {
+        httpd_stop(server);
+        server = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void MonitorWeb::update(const MonitorData& snapshot) {
+    // Drop a snapshot if the HTTP task is copying the previous one.
+    if (xSemaphoreTake(lock, 0) != pdTRUE) return;
+    data = snapshot;
+    dataAt = xTaskGetTickCount();
+    xSemaphoreGive(lock);
+}
+
+bool MonitorWeb::read(MonitorData& snapshot) const {
+    if (xSemaphoreTake(lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+    const bool fresh = xTaskGetTickCount() - dataAt < pdMS_TO_TICKS(6000);
+    if (fresh) snapshot = data;
+    xSemaphoreGive(lock);
+    return fresh;
+}
+
+esp_err_t MonitorWeb::servePage(httpd_req_t* request) {
+    httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-cache");
+    return httpd_resp_send(request, monitorPage, sizeof monitorPage - 1);
+}
+
+esp_err_t MonitorWeb::serveStatus(httpd_req_t* request) {
+    MonitorData snapshot;
+    if (!static_cast<MonitorWeb*>(request->user_ctx)->read(snapshot)) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Status unavailable");
+    }
+    cJSON* root = cJSON_CreateObject();
+    char currentAlarm[96];
+    if (snapshot.alarm > 0) alarmText(currentAlarm, sizeof currentAlarm, snapshot.alarm);
+    const bool complete = root &&
+        addValue(root, "water", snapshot.water) && addValue(root, "flue", snapshot.flue) &&
+        addValue(root, "power", snapshot.power) && addValue(root, "feed", snapshot.feed) &&
+        addValue(root, "pellets", snapshot.pellets) &&
+        cJSON_AddNumberToObject(root, "coverage", snapshot.coverage) &&
+        cJSON_AddStringToObject(root, "state", snapshot.state) &&
+        cJSON_AddNumberToObject(root, "alarm", snapshot.alarm) &&
+        cJSON_AddStringToObject(root, "alarmText", snapshot.alarm > 0 ? currentAlarm : "") &&
+        cJSON_AddBoolToObject(root, "wifi", snapshot.wifi) && cJSON_AddBoolToObject(root, "lon", snapshot.lon) &&
+        cJSON_AddBoolToObject(root, "ntp", snapshot.ntp) && cJSON_AddBoolToObject(root, "storage", snapshot.storage) &&
+        cJSON_AddBoolToObject(root, "clockVerified", snapshot.clockVerified) &&
+        cJSON_AddStringToObject(root, "ssid", snapshot.ssid) &&
+        cJSON_AddStringToObject(root, "time", snapshot.time) &&
+        cJSON_AddStringToObject(root, "boilerTime", snapshot.boilerTime) &&
+        cJSON_AddStringToObject(root, "clockStatus", snapshot.clockStatus) &&
+        cJSON_AddStringToObject(root, "txStatus", snapshot.txStatus) &&
+        cJSON_AddNumberToObject(root, "goodFrames", snapshot.goodFrames) &&
+        cJSON_AddNumberToObject(root, "badFrames", snapshot.badFrames) &&
+        cJSON_AddNumberToObject(root, "sentFrames", snapshot.sentFrames) &&
+        cJSON_AddStringToObject(root, "version", snapshot.version) &&
+        cJSON_AddStringToObject(root, "buildDate", snapshot.buildDate);
+    return sendJson(request, root, complete);
+}
+
+esp_err_t MonitorWeb::serveAlarms(httpd_req_t* request) {
+    MonitorData snapshot;
+    if (!static_cast<MonitorWeb*>(request->user_ctx)->read(snapshot)) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Alarms unavailable");
+    }
+    cJSON* list = cJSON_CreateArray();
+    bool complete = list != nullptr;
+    for (unsigned i = 0; complete && i < snapshot.alarmCount; ++i) {
+        const auto& alarm = snapshot.alarms[i];
+        char text[96], start[24], end[24];
+        alarmText(text, sizeof text, alarm.code);
+        stamp(start, sizeof start, alarm.start);
+        if (alarm.end) stamp(end, sizeof end, alarm.end);
+        cJSON* entry = cJSON_CreateObject();
+        complete = entry && cJSON_AddStringToObject(entry, "text", text) &&
+            cJSON_AddStringToObject(entry, "start", start) &&
+            cJSON_AddStringToObject(entry, "end", alarm.end ? end : "") &&
+            cJSON_AddItemToArray(list, entry);
+        if (!complete) cJSON_Delete(entry);
+    }
+    return sendJson(request, list, complete);
+}
