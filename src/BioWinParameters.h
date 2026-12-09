@@ -104,6 +104,12 @@ struct ParameterValue {
     bool fresh(uint32_t now) const { return length && now - receivedAt < 180000; }
 };
 
+struct ParameterNumber {
+    double value;
+    const char* unit;
+    bool integral;
+};
+
 struct Parameters {
     ParameterValue values[PARAMETER_COUNT];
 
@@ -120,22 +126,67 @@ struct Parameters {
         }
     }
 
-    int nextRead(unsigned start, uint32_t now) const {
+    template<class Include>
+    int nextRead(unsigned start, uint32_t now, Include include) const {
         unsigned first = 0;
         while (first < PARAMETER_COUNT && bioWin322Parameters[first].index < start) ++first;
         for (unsigned offset = 0; offset < PARAMETER_COUNT; ++offset) {
             const unsigned i = (first + offset) % PARAMETER_COUNT;
-            if (!values[i].fresh(now)) return bioWin322Parameters[i].index;
+            const uint8_t index = bioWin322Parameters[i].index;
+            if (include(index) && !values[i].fresh(now)) return index;
         }
         return -1;
     }
+
+    int nextRead(unsigned start, uint32_t now) const {
+        return nextRead(start, now, [](uint8_t) { return true; });
+    }
+
+    ParameterNumber number(uint8_t index, uint32_t now) const;
 };
+
+inline ParameterNumber parameterNumber(NvType type, const ParameterValue& v) {
+    if (v.length == 1 && type == NvType::Level && v.data[0] <= 200)
+        return {v.data[0] / 2.0, " %", false};
+    if (v.length == 2) {
+        const uint16_t value = lon::be(v.data);
+        switch (type) {
+            case NvType::Count: if (value != 0xffff) return {double(value), "", true}; break;
+            case NvType::Alarm: return {value == 0xffff ? 0.0 : double(value), "", true};
+            case NvType::CentiC:
+                if (value != 0x7fff) return {int16_t(value) / 100.0, " °C", false};
+                break;
+            case NvType::Kelvin:
+                if (value != 0x7fff && value != 0xffff) return {value / 10.0 - 273.15, " °C", false};
+                break;
+            case NvType::Percent:
+                if (value != 0x7fff) return {int16_t(value) / 200.0, " %", false};
+                break;
+            case NvType::Rpm: if (value != 0xffff) return {double(value), " r/min", true}; break;
+            case NvType::Mass: if (value != 0xffff) return {value / 10.0, " kg", false}; break;
+            case NvType::Feed: if (value != 0xffff) return {value / 10.0, " kg/h", false}; break;
+            case NvType::Hours: if (value != 0xffff) return {double(value), " h", true}; break;
+            default: break;
+        }
+    }
+    return {0, nullptr, false};
+}
+
+inline ParameterNumber Parameters::number(uint8_t index, uint32_t now) const {
+    for (unsigned i = 0; i < PARAMETER_COUNT; ++i) {
+        const auto& parameter = bioWin322Parameters[i];
+        if (parameter.index == index && values[i].fresh(now))
+            return parameterNumber(parameter.type, values[i]);
+    }
+    return {0, nullptr, false};
+}
 
 inline void formatParameter(char* output, size_t capacity, NvType type, const ParameterValue& v) {
     if (!capacity) return;
     output[0] = 0;
-    if (v.length == 1 && type == NvType::Level && v.data[0] <= 200) {
-        snprintf(output, capacity, "%.1f %%", v.data[0] / 2.0);
+    const auto number = parameterNumber(type, v);
+    if (number.unit) {
+        snprintf(output, capacity, number.integral ? "%.0f%s" : "%.1f%s", number.value, number.unit);
         return;
     }
     if (v.length == 7 && type == NvType::Time && validClock(v.data, v.length)) {
@@ -144,45 +195,12 @@ inline void formatParameter(char* output, size_t capacity, NvType type, const Pa
                  unsigned(v.data[5]), unsigned(v.data[6]));
         return;
     }
-    if (v.length == 2) {
-        const uint16_t value = lon::be(v.data);
-        const char* unit = nullptr;
-        double scaled = value;
-        switch (type) {
-            case NvType::Count: if (value != 0xffff) unit = ""; break;
-            case NvType::Alarm: unit = ""; if (value == 0xffff) scaled = 0; break;
-            case NvType::CentiC:
-                if (value != 0x7fff) { scaled = int16_t(value) / 100.0; unit = " °C"; }
-                break;
-            case NvType::Kelvin:
-                if (value != 0x7fff && value != 0xffff) { scaled = value / 10.0 - 273.15; unit = " °C"; }
-                break;
-            case NvType::Percent:
-                if (value != 0x7fff) { scaled = int16_t(value) / 200.0; unit = " %"; }
-                break;
-            case NvType::Rpm: if (value != 0xffff) unit = " r/min"; break;
-            case NvType::Mass: case NvType::Feed:
-                if (value != 0xffff) { scaled = value / 10.0; unit = type == NvType::Mass ? " kg" : " kg/h"; }
-                break;
-            case NvType::Hours: if (value != 0xffff) unit = " h"; break;
-            case NvType::Switch:
-                if (v.data[1] <= 1 && v.data[0] <= 200) {
-                    snprintf(output, capacity, "%s (%.1f %%)", v.data[1] ? "På" : "Av", v.data[0] / 2.0);
-                    return;
-                }
-                break;
-            case NvType::BurnerState:
-                if (formatBurnerState(output, capacity, value)) return;
-                break;
-            default: break;
-        }
-        if (unit) {
-            const bool integral = type == NvType::Count || type == NvType::Alarm ||
-                                  type == NvType::Hours || type == NvType::Rpm;
-            snprintf(output, capacity, integral ? "%.0f%s" : "%.1f%s", scaled, unit);
-            return;
-        }
+    if (v.length == 2 && type == NvType::Switch && v.data[1] <= 1 && v.data[0] <= 200) {
+        snprintf(output, capacity, "%s (%.1f %%)", v.data[1] ? "På" : "Av", v.data[0] / 2.0);
+        return;
     }
+    if (v.length == 2 && type == NvType::BurnerState &&
+        formatBurnerState(output, capacity, lon::be(v.data))) return;
     for (size_t i = 0; i < v.length && 2 * i + 2 < capacity; ++i) {
         snprintf(output + 2 * i, capacity - 2 * i, "%02X", unsigned(v.data[i]));
     }

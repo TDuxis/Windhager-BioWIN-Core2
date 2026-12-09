@@ -25,7 +25,7 @@ inline void alarmText(char* buffer, size_t size, int code) {
 struct MonitorData {
     float water, flue, power, feed, pellets;
     unsigned coverage;
-    int alarm;
+    int alarm, burnerCode;
     const char* txStatus;
     const char* clockStatus;
     const char* storageStatus;

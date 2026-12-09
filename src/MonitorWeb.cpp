@@ -22,6 +22,75 @@ esp_err_t sendJson(httpd_req_t* request, cJSON* root, bool complete) {
     cJSON_free(body);
     return result;
 }
+
+void formatHeatNexusValue(char* value, size_t size, const heatnexus::Datapoint& point,
+                         const MonitorData* snapshot, const biowin::Parameters& parameters,
+                         const TfLunaReading& reading, uint32_t now) {
+    using heatnexus::Source;
+    double number = NAN;
+    if (snapshot) {
+        switch (point.source) {
+            case Source::Water: number = snapshot->water; break;
+            case Source::Flue: number = snapshot->flue; break;
+            case Source::Power: number = snapshot->power; break;
+            case Source::Alarm:
+                if (snapshot->alarm >= 0) number = snapshot->alarm;
+                break;
+            case Source::Phase: {
+                const int phase = heatnexus::infoWinPhase(snapshot->burnerCode);
+                if (phase >= 0) number = phase;
+                break;
+            }
+            case Source::Clock:
+                if (snapshot->boilerTime[0]) {
+                    snprintf(value, size, "%.5s", snapshot->boilerTime);
+                    return;
+                }
+                break;
+            case Source::Nv: {
+                const auto cached = parameters.number(point.nvIndex, now);
+                if (cached.unit) number = cached.value;
+                break;
+            }
+            case Source::Feed: number = snapshot->feed; break;
+            case Source::Pellets24h: number = snapshot->pellets; break;
+            case Source::Coverage:
+                if (std::isfinite(snapshot->pellets)) number = snapshot->coverage;
+                break;
+            case Source::BurnerState:
+                if (snapshot->burnerCode >= 0) {
+                    snprintf(value, size, "%s", snapshot->state);
+                    return;
+                }
+                break;
+            case Source::PelletHeight: case Source::PelletLevel: break;
+        }
+    }
+    if (reading.available(now)) {
+        if (point.source == Source::PelletHeight) number = reading.heightCm();
+        if (point.source == Source::PelletLevel) number = reading.percent();
+    }
+    heatnexus::formatValue(value, size, number, point.decimals);
+}
+
+bool addHeatNexusMetadata(cJSON* object, const heatnexus::Datapoint& point) {
+    char oid[24];
+    point.oid(oid, sizeof oid);
+    return cJSON_AddStringToObject(object, "OID", oid) &&
+        cJSON_AddNumberToObject(object, "groupNr", point.group) &&
+        cJSON_AddNumberToObject(object, "memberNr", point.member) &&
+        cJSON_AddStringToObject(object, "name", point.name) &&
+        cJSON_AddNumberToObject(object, "typeId", point.type) &&
+        cJSON_AddNumberToObject(object, "subtypeId", point.subtype) &&
+        cJSON_AddStringToObject(object, "unit", point.unit) &&
+        cJSON_AddNumberToObject(object, "unitId", point.unitId) &&
+        (!point.min || cJSON_AddStringToObject(object, "minValue", point.min)) &&
+        (!point.max || cJSON_AddStringToObject(object, "maxValue", point.max)) &&
+        (!point.step || cJSON_AddStringToObject(object, "step", point.step)) &&
+        (!point.choices || cJSON_AddStringToObject(object, "enum", point.choices)) &&
+        cJSON_AddNumberToObject(object, "stepId", 0) &&
+        cJSON_AddBoolToObject(object, "writeProt", true);
+}
 }
 
 bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now) {
@@ -105,10 +174,18 @@ bool MonitorWeb::parameterViewActive() const {
     return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(12000);
 }
 
-bool MonitorWeb::read(MonitorData& snapshot) const {
+bool MonitorWeb::heatNexusActive() const {
+    const TickType_t lastRequest = heatNexusRequestAt.load();
+    return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(300000);
+}
+
+bool MonitorWeb::read(MonitorData& snapshot, biowin::Parameters* values) const {
     if (xSemaphoreTake(lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
     const bool fresh = xTaskGetTickCount() - dataAt < pdMS_TO_TICKS(6000);
-    if (fresh) snapshot = data;
+    if (fresh) {
+        snapshot = data;
+        if (values) *values = parameters;
+    }
     xSemaphoreGive(lock);
     return fresh;
 }
@@ -258,29 +335,101 @@ esp_err_t MonitorWeb::serveHeatNexus(httpd_req_t* request) {
             body += ",\"functions\":[{\"fctId\":0,\"fctType\":9,\"lock\":false,\"name\":\"BioWIN\"}]";
         body += "}]";
     } else if (path == "/api/1.0/info/deviceinfo") {
-        body = "{\"device\":\"BioWIN Core2 gateway\",\"version\":\"0.1.0\"}";
-    } else if (path == "/api/1.0/lookup/1/60/0") {
-        body = "[{\"id\":155,\"count\":1}]";
-    } else if (path == "/api/1.0/lookup/1/60/0/155" ||
-               path == "/api/1.0/lookup/1/60/0/0/7/0" ||
-               path == "/api/1.0/datapoint/1/60/0/0/7/0") {
-        MonitorData snapshot;
-        char value[32];
-        heatnexus::formatValue(value, sizeof value, web.read(snapshot) ? snapshot.water : NAN);
-        if (path.startsWith("/api/1.0/datapoint/")) {
-            body = String("{\"value\":\"") + value + "\"}";
-        } else {
-            body = String("{\"OID\":\"/1/60/0/0/7/0\",\"groupNr\":0,\"memberNr\":7,\"name\":\"Kesseltemperatur Ist\",\"typeId\":14,\"subtypeId\":-1,\"unit\":\"°C\",\"unitId\":1,\"minValue\":\"-10.50\",\"maxValue\":\"95.50\",\"step\":\"0.01\",\"stepId\":0,\"writeProt\":true,\"value\":\"") + value + "\"}";
-            if (path.endsWith("/155")) {
-                char qs[128], offset[16];
-                if (httpd_req_get_url_query_str(request, qs, sizeof qs) == ESP_OK &&
-                    httpd_query_key_value(qs, "offset", offset, sizeof offset) == ESP_OK &&
-                    atoi(offset) > 0) body = "[]";
-                else body = String("[") + body + "]";
-            }
-        }
-    } else return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+        body = "{\"device\":\"BioWIN Core2 gateway\",\"version\":\"0.2.0\"}";
+    } else {
+        return web.serveHeatNexusValues(request, path.c_str());
+    }
     httpd_resp_set_type(request, "application/json; charset=utf-8");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request, body.c_str());
+}
+
+esp_err_t MonitorWeb::serveHeatNexusValues(httpd_req_t* request, const char* path) {
+    constexpr char functionPath[] = "/api/1.0/lookup/1/60/0";
+    if (strcmp(path, functionPath) == 0) {
+        heatNexusRequestAt.store(xTaskGetTickCount());
+        cJSON* list = cJSON_CreateArray();
+        bool complete = list != nullptr;
+        for (const unsigned id : heatnexus::menus) {
+            if (!complete) break;
+            cJSON* entry = cJSON_CreateObject();
+            complete = entry && cJSON_AddNumberToObject(entry, "id", id) &&
+                cJSON_AddNumberToObject(entry, "count", heatnexus::menuCount(id)) &&
+                cJSON_AddItemToArray(list, entry);
+            if (!complete) cJSON_Delete(entry);
+        }
+        return sendJson(request, list, complete);
+    }
+
+    unsigned menu = 0;
+    for (const unsigned id : heatnexus::menus) {
+        char candidate[32];
+        snprintf(candidate, sizeof candidate, "%s/%u", functionPath, id);
+        if (strcmp(path, candidate) == 0) {
+            menu = id;
+            break;
+        }
+    }
+
+    constexpr char lookupPrefix[] = "/api/1.0/lookup";
+    constexpr char datapointPrefix[] = "/api/1.0/datapoint";
+    const bool metadata = strncmp(path, lookupPrefix, sizeof lookupPrefix - 1) == 0;
+    char query[96] = {};
+    if (httpd_req_get_url_query_str(request, query, sizeof query) != ESP_OK) query[0] = 0;
+    const heatnexus::Datapoint* point = nullptr;
+    if (!menu) {
+        if (metadata) {
+            point = heatnexus::findDatapoint(path + sizeof lookupPrefix - 1);
+        } else if (strncmp(path, datapointPrefix, sizeof datapointPrefix - 1) == 0) {
+            point = heatnexus::findDatapoint(path + sizeof datapointPrefix - 1);
+        } else if (strcmp(path, "/api/1.0/object") == 0) {
+            char oid[24];
+            if (httpd_query_key_value(query, "OID", oid, sizeof oid) == ESP_OK) {
+                point = heatnexus::findDatapoint(oid);
+                if (point && point->source != heatnexus::Source::BurnerState) point = nullptr;
+            }
+        }
+        if (!point) return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+    }
+
+    heatNexusRequestAt.store(xTaskGetTickCount());
+    MonitorData data;
+    biowin::Parameters parameters;
+    const MonitorData* snapshot = read(data, &parameters) ? &data : nullptr;
+    const TfLunaReading reading = readPelletLevel();
+    const uint32_t now = millis();
+    const auto fill = [&](cJSON* entry, const heatnexus::Datapoint& item) {
+        char value[32];
+        formatHeatNexusValue(value, sizeof value, item, snapshot, parameters, reading, now);
+        return entry && (!metadata || addHeatNexusMetadata(entry, item)) &&
+            cJSON_AddStringToObject(entry, "value", value);
+    };
+
+    if (point) {
+        cJSON* entry = cJSON_CreateObject();
+        return sendJson(request, entry, fill(entry, *point));
+    }
+
+    char argument[16];
+    long offset = 0;
+    unsigned limit = 10;
+    if (httpd_query_key_value(query, "offset", argument, sizeof argument) == ESP_OK)
+        offset = strtol(argument, nullptr, 10);
+    if (httpd_query_key_value(query, "count", argument, sizeof argument) == ESP_OK) {
+        const long count = strtol(argument, nullptr, 10);
+        if (count == -1) limit = heatnexus::menuCount(menu);
+        else if (count > 0 && count < long(limit)) limit = unsigned(count);
+    }
+    unsigned index = 0, written = 0;
+    cJSON* list = cJSON_CreateArray();
+    bool complete = list != nullptr;
+    for (const auto& item : heatnexus::datapoints) {
+        if (!complete || written == limit) break;
+        if (item.menu != menu || long(index++) < offset) continue;
+        cJSON* entry = cJSON_CreateObject();
+        complete = fill(entry, item) && cJSON_AddItemToArray(list, entry);
+        if (!complete) cJSON_Delete(entry);
+        ++written;
+    }
+    return sendJson(request, list, complete);
 }

@@ -16,6 +16,7 @@ class MonitorWeb {
     biowin::Parameters parameters{};
     uint32_t parametersAt = 0;
     std::atomic<TickType_t> parameterRequestAt{0};
+    std::atomic<TickType_t> heatNexusRequestAt{0};
     TickType_t dataAt = 0;
     portMUX_TYPE levelLock = portMUX_INITIALIZER_UNLOCKED;
     TfLunaReading level;
@@ -26,7 +27,8 @@ class MonitorWeb {
     static esp_err_t serveAlarms(httpd_req_t* request);
     static esp_err_t serveParameters(httpd_req_t* request);
     static esp_err_t serveDistance(httpd_req_t* request);
-    bool read(MonitorData& snapshot) const;
+    esp_err_t serveHeatNexusValues(httpd_req_t* request, const char* path);
+    bool read(MonitorData& snapshot, biowin::Parameters* values = nullptr) const;
     TfLunaReading readPelletLevel();
 
 public:
@@ -35,4 +37,5 @@ public:
     void update(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now);
     void updatePelletLevel(const TfLunaReading& reading);
     bool parameterViewActive() const;
+    bool heatNexusActive() const;
 };

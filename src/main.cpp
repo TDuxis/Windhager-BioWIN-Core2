@@ -24,6 +24,7 @@ bool otaStarted = false;
 #include "Protocol.h"
 #include "Bus.h"
 #include "ActiveLon.h"
+#include "HeatNexusModel.h"
 #include "MonitorWeb.h"
 #include "ScreenIdle.h"
 #include "StorageInit.h"
@@ -39,6 +40,7 @@ WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
 const char* storageStatus = "Lagring: ej startad";
 struct Value{float v=NAN;uint32_t ms=0;void set(float x){v=x;ms=millis();}bool fresh(uint32_t age=30000)const{return isfinite(v)&&uint32_t(millis()-ms)<age;}} water,flue,power,feed,fault;
 char state[24]="--";uint32_t stateAt=0;bool stateSeen=false,busOK=false;
+int burnerCode = -1;
 struct Minute{uint32_t id;float kg;uint16_t sec;};Minute minutes[1440]={};
 AlarmHistory alarmHistory;
 bool confirmFormat=false;
@@ -75,6 +77,7 @@ constexpr uint32_t LON_ACTIVITY_TIMEOUT_MS=30000;
 bool lonActive(){return validLonSeen && uint32_t(millis()-lastValidLonAt)<LON_ACTIVITY_TIMEOUT_MS;}
 void updateStatus(const biowin::Reading& reading, uint32_t now) {
     const uint8_t* data = reading.data;
+    burnerCode = !reading.displayState && reading.len == 2 ? lon::be(data) : -1;
     if (reading.displayState) {
         snprintf(state, sizeof state, "Status %c%c %u", isPrintable(data[0]) ? data[0] : '?',
                  isPrintable(data[1]) ? data[1] : '?', unsigned(data[3]));
@@ -252,8 +255,10 @@ void doBus() {
     activeLon.poll(now, active, timeValid ? &stamp : nullptr, boiler, fresh,
                    [](const uint8_t* frame, size_t length) { return bus.send(frame, length); },
                    [now](unsigned start) {
-                       return BOILER_PROFILE == biowin::Profile::BioWin322 && web.parameterViewActive()
-                                  ? parameters.nextRead(start, now) : -1;
+                       if (BOILER_PROFILE != biowin::Profile::BioWin322) return -1;
+                       if (web.parameterViewActive()) return parameters.nextRead(start, now);
+                       if (web.heatNexusActive()) return parameters.nextRead(start, now, heatnexus::pollsNv);
+                       return -1;
                    });
 }
 
@@ -279,9 +284,9 @@ const char* txStatus() {
            ENABLE_TX ? "TX: startfel" : "TX spärrad i Config.h";
 }
 
-const char* boilerState() {
-    return stateSeen && millis() - stateAt < 30000 ? state : "Status okänd";
-}
+bool boilerStateFresh(uint32_t now) { return stateSeen && now - stateAt < 30000; }
+
+const char* boilerState() { return boilerStateFresh(millis()) ? state : "Status okänd"; }
 
 int activeAlarm() { return fault.fresh() ? alarmHistory.active : -1; }
 
@@ -318,6 +323,7 @@ void webLoop() {
     snapshot.pellets = coverage ? kg : NAN;
     snapshot.coverage = coverage / 864;
     snapshot.alarm = activeAlarm();
+    snapshot.burnerCode = boilerStateFresh(now) ? burnerCode : -1;
     snapshot.txStatus = txStatus();
     snapshot.clockStatus = clockStatus();
     snapshot.version = BIOWIN_SW_VERSION;
