@@ -125,6 +125,7 @@ esp_err_t MonitorWeb::serveStatus(httpd_req_t* request) {
         addValue(root, "power", snapshot.power) && addValue(root, "feed", snapshot.feed) &&
         addValue(root, "pellets", snapshot.pellets) &&
         addValue(root, "pelletLevelCm", levelAvailable ? float(reading.distanceCm) : NAN) &&
+        addValue(root, "pelletHeightCm", levelAvailable ? float(reading.heightCm()) : NAN) &&
         addValue(root, "pelletLevelPercent", levelAvailable ? float(reading.percent()) : NAN) &&
         cJSON_AddNumberToObject(root, "coverage", snapshot.coverage) &&
         cJSON_AddStringToObject(root, "state", snapshot.state) &&

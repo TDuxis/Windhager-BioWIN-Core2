@@ -226,11 +226,11 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       element('powerMeter').value = status.power ?? 0;
       for (const field of ['water', 'flue', 'pellets', 'feed']) set(field, number(status[field]));
       set('coverage', 'Beräknat · Datatäckning ' + number(status.coverage, integer) + ' %');
-      const levelAvailable = Number.isFinite(status.pelletLevelCm) && Number.isFinite(status.pelletLevelPercent);
+      const levelAvailable = Number.isFinite(status.pelletHeightCm) && Number.isFinite(status.pelletLevelPercent);
       const levelMeter = element('pelletLevelMeter');
       levelMeter.hidden = !levelAvailable;
       levelMeter.value = levelAvailable ? status.pelletLevelPercent : 0;
-      set('pelletLevel', levelAvailable ? `${number(status.pelletLevelPercent, integer)} % (${number(status.pelletLevelCm, integer)} cm avstånd)` : '—');
+      set('pelletLevel', levelAvailable ? `${number(status.pelletHeightCm, integer)} cm (${number(status.pelletLevelPercent, integer)} %)` : '—');
       const alarm = status.alarm;
       element('alarmSummary').dataset.state = alarm < 0 ? 'unknown' : alarm > 0 ? 'active' : 'clear';
       set('alarmText', alarm < 0 ? 'Larmstatus okänd' : alarm === 0 ? 'Inga aktiva larm' : status.alarmText);

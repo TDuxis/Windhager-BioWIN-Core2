@@ -400,11 +400,11 @@ void draw(lgfx::LGFXBase &d){
     const bool levelAvailable = level.available(millis());
     const unsigned percent = levelAvailable ? level.percent() : 0;
     d.fillRoundRect(5,165,310,17,4,UI_PANEL);
-    if (levelAvailable) snprintf(b,sizeof b,"Pelletsnivå %u %% (avst. %u cm)",percent,unsigned(level.distanceCm));
+    if (levelAvailable) snprintf(b,sizeof b,"Pelletsnivå %u cm (%u %%)",level.heightCm(),percent);
     else strcpy(b,"Pelletsnivå --");
     textAt(d,9,170,b,levelAvailable ? UI_WHITE : UI_GREY);
-    d.fillRect(223,171,83,5,UI_BG);
-    if (percent) d.fillRect(223,171,83*percent/100,5,UI_GREEN);
+    d.fillRect(195,171,111,5,UI_BG);
+    if (percent) d.fillRect(195,171,111*percent/100,5,UI_GREEN);
     const int alarm = activeAlarm();
     if (alarm < 0) strcpy(b,"Larmstatus okänd");
     else if (!alarm) strcpy(b,"Inga aktiva larm");

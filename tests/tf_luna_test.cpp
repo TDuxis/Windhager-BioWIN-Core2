@@ -24,7 +24,7 @@ int main() {
     assert(!sensor.update(partial.data(), 3, 100));
     assert(sensor.update(partial.data() + 3, partial.size() - 3, 200));
     assert(reading.available(200) && reading.updatedAt == 200);
-    assert(reading.distanceCm == 28 && reading.percent() == 50);
+    assert(reading.distanceCm == 28 && reading.heightCm() == 27 && reading.percent() == 49);
     assert(reading.strength == 0x1234 && reading.temperatureC == 25.25f);
 
     auto corrupt = frame(56, 12, 1800);
@@ -38,19 +38,21 @@ int main() {
     assert(reading.updatedAt == 200 && reading.strength == 0x1234 && reading.temperatureC == 25.25f);
     assert(!sensor.update(nullptr, 0, 5202));
 
-    const auto almostFull = frame(5, 0, 1920);
+    const auto almostFull = frame(6, 0, 1920);
     assert(sensor.update(almostFull.data(), almostFull.size(), UINT32_MAX - 100));
-    assert(reading.available(100) && reading.distanceCm == 5 && reading.percent() == 91);
+    assert(reading.available(100) && reading.distanceCm == 6);
+    assert(reading.heightCm() == 49 && reading.percent() == 89);
     assert(reading.strength == 0 && reading.temperatureC == -16.0f);
 
-    const auto empty = frame(56, 15, 2048);
+    const auto empty = frame(55, 15, 2048);
     assert(sensor.update(empty.data(), empty.size(), 110));
-    assert(reading.distanceCm == 56 && reading.percent() == 0);
+    assert(reading.distanceCm == 55 && reading.heightCm() == 0 && reading.percent() == 0);
     const auto beyondEmpty = frame(400, 15, 2048);
     assert(sensor.update(beyondEmpty.data(), beyondEmpty.size(), 120));
-    assert(reading.distanceCm == 400 && reading.percent() == 0);
+    assert(reading.distanceCm == 400 && reading.heightCm() == 0 && reading.percent() == 0);
     const auto full = frame(0, 15, 2048);
     assert(sensor.update(full.data(), full.size(), 130));
-    assert(reading.available(130) && reading.distanceCm == 0 && reading.percent() == 100);
+    assert(reading.available(130) && reading.distanceCm == 0);
+    assert(reading.heightCm() == 55 && reading.percent() == 100);
     puts("TF-Luna framing, checksum, REST freshness and the display scale passed");
 }
