@@ -1,5 +1,6 @@
 #include "MonitorWeb.h"
 #include "MonitorPage.h"
+#include "HeatNexusModel.h"
 #include <Arduino.h>
 #include <cJSON.h>
 #include <cmath>
@@ -31,6 +32,8 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.core_id = 0;
+    config.uri_match_fn = httpd_uri_match_wildcard;
+    config.max_uri_handlers = 8;
     config.stack_size = 8192;
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
@@ -55,7 +58,14 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     httpd_uri_t distance = page;
     distance.uri = "/distance";
     distance.handler = serveDistance;
-    if (httpd_register_uri_handler(server, &page) != ESP_OK ||
+    httpd_uri_t heat = page;
+    heat.uri = "/api/1.0/*";
+    heat.handler = serveHeatNexus;
+    httpd_uri_t heatWrite = heat;
+    heatWrite.method = HTTP_PUT;
+    if (httpd_register_uri_handler(server, &heat) != ESP_OK ||
+        httpd_register_uri_handler(server, &heatWrite) != ESP_OK ||
+        httpd_register_uri_handler(server, &page) != ESP_OK ||
         httpd_register_uri_handler(server, &status) != ESP_OK ||
         httpd_register_uri_handler(server, &alarms) != ESP_OK ||
         httpd_register_uri_handler(server, &parameters) != ESP_OK ||
@@ -225,4 +235,52 @@ esp_err_t MonitorWeb::serveParameters(httpd_req_t* request) {
         if (!complete) cJSON_Delete(entry);
     }
     return sendJson(request, list, complete);
+}
+
+esp_err_t MonitorWeb::serveHeatNexus(httpd_req_t* request) {
+    auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
+    if (!web.digest.authenticate(request)) return ESP_OK;
+    if (request->method != HTTP_GET) {
+        httpd_resp_set_status(request, "405 Method Not Allowed");
+        return httpd_resp_sendstr(request, "Read only");
+    }
+    String path(request->uri);
+    const int query = path.indexOf('?');
+    if (query >= 0) path = path.substring(0, query);
+    String body;
+    if (path == "/api/1.0/lookup/1" || path == "/api/1.0/nodes") {
+        char id[13];
+        snprintf(id, sizeof id, "%012llx",
+                 static_cast<unsigned long long>(ESP.getEfuseMac() & 0xffffffffffffULL));
+        body = String("[{\"nodeId\":60,\"subnet\":1,\"group\":\"1\",\"name\":\"BioWIN\",\"neuronId\":\"") + id +
+               "\",\"programId\":\"90010014030A0551\",\"device\":{\"id\":1,\"name\":\"BioWIN\"}";
+        if (path == "/api/1.0/lookup/1")
+            body += ",\"functions\":[{\"fctId\":0,\"fctType\":9,\"lock\":false,\"name\":\"BioWIN\"}]";
+        body += "}]";
+    } else if (path == "/api/1.0/info/deviceinfo") {
+        body = "{\"device\":\"BioWIN Core2 gateway\",\"version\":\"0.1.0\"}";
+    } else if (path == "/api/1.0/lookup/1/60/0") {
+        body = "[{\"id\":155,\"count\":1}]";
+    } else if (path == "/api/1.0/lookup/1/60/0/155" ||
+               path == "/api/1.0/lookup/1/60/0/0/7/0" ||
+               path == "/api/1.0/datapoint/1/60/0/0/7/0") {
+        MonitorData snapshot;
+        char value[32];
+        heatnexus::formatValue(value, sizeof value, web.read(snapshot) ? snapshot.water : NAN);
+        if (path.startsWith("/api/1.0/datapoint/")) {
+            body = String("{\"value\":\"") + value + "\"}";
+        } else {
+            body = String("{\"OID\":\"/1/60/0/0/7/0\",\"groupNr\":0,\"memberNr\":7,\"name\":\"Kesseltemperatur Ist\",\"typeId\":14,\"subtypeId\":-1,\"unit\":\"°C\",\"unitId\":1,\"minValue\":\"-10.50\",\"maxValue\":\"95.50\",\"step\":\"0.01\",\"stepId\":0,\"writeProt\":true,\"value\":\"") + value + "\"}";
+            if (path.endsWith("/155")) {
+                char qs[128], offset[16];
+                if (httpd_req_get_url_query_str(request, qs, sizeof qs) == ESP_OK &&
+                    httpd_query_key_value(qs, "offset", offset, sizeof offset) == ESP_OK &&
+                    atoi(offset) > 0) body = "[]";
+                else body = String("[") + body + "]";
+            }
+        }
+    } else return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, body.c_str());
 }

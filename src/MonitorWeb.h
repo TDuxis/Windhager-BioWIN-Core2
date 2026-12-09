@@ -2,6 +2,7 @@
 #include "BioWinParameters.h"
 #include "MonitorData.h"
 #include "TfLuna.h"
+#include "HeatNexusDigest.h"
 #include <atomic>
 #include <esp_http_server.h>
 #include <freertos/FreeRTOS.h>
@@ -9,6 +10,7 @@
 
 class MonitorWeb {
     httpd_handle_t server = nullptr;
+    heatnexus::Digest digest;
     SemaphoreHandle_t lock = nullptr;
     MonitorData data{};
     biowin::Parameters parameters{};
@@ -18,6 +20,7 @@ class MonitorWeb {
     portMUX_TYPE levelLock = portMUX_INITIALIZER_UNLOCKED;
     TfLunaReading level;
 
+    static esp_err_t serveHeatNexus(httpd_req_t* request);
     static esp_err_t servePage(httpd_req_t* request);
     static esp_err_t serveStatus(httpd_req_t* request);
     static esp_err_t serveAlarms(httpd_req_t* request);
