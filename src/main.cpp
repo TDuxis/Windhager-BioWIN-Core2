@@ -21,6 +21,8 @@ bool otaStarted = false;
 #include "Protocol.h"
 #include "Bus.h"
 #include "Errors.h"
+#include "HeatNexusApi.h"
+HeatNexusApi heatNexusApi;
 Bus bus;Bus* Bus::instance=nullptr;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
@@ -172,6 +174,8 @@ void loop() {
   otaLoop();
   M5.update();
   doBus();
+  heatNexusApi.publish(water.v, water.ms, isfinite(water.v));
+  heatNexusApi.beginIfConnected();
   sample();
   const uint32_t ms = millis();
   if (dirty || ms-lastSave > 300000) save();
