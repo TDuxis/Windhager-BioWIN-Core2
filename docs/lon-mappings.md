@@ -10,7 +10,7 @@ Fliken **Parametrar** listar alla 51 dokumenterade NV-index för pannans firmwar
 
 ### Pelletsnivå med TF-Luna
 
-Anslut sensorn till Core2:s röda Grove-port A. Koppla TF-Luna TX till GPIO32, TF-Luna RX till GPIO33 och anslut 5 V och gemensam GND. Core2 läser via UART1 med 115200 baud, 8N1. Översikten visar sensorns centimeter och en procentsats där 0 cm motsvarar 0 % och 56 cm motsvarar 100 %.
+Anslut sensorn till Core2:s röda Grove-port A. Koppla TF-Luna TX till GPIO32, TF-Luna RX till GPIO33 och anslut 5 V och gemensam GND. Core2 läser via UART1 med 115200 baud, 8N1. Översikten visar fyllnadsnivån i procent och det uppmätta avståndet till pelletsen i centimeter. Kortare avstånd ger högre fyllnadsnivå. Avståndsskalan använder 0 cm för 100 % och 56 cm för 0 %.
 
 I Home Assistant kan du byta värddelen i den befintliga REST-adressen till Core2:s adress och behålla sökvägen `/distance`. Fälten `distance_cm`, `strength`, `temperature_c`, `ow_temp_c`, `lidar_present`, `fresh` och `last_update_ms` kommer från originalsketchen. `distance_cm` blir `null` när ett värde saknas eller är minst fem sekunder gammalt. Signalstyrkan och TF-Lunas interna temperatur behåller senaste värdet. `ow_temp_c` är alltid `null`.
 

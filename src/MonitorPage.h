@@ -56,7 +56,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     .tile .coverage{margin-top:9px;color:var(--muted);font-size:.8rem;font-weight:500;line-height:1.35}
     .pellet-level{margin-top:12px;padding:12px 18px;display:grid;grid-template-columns:1fr minmax(0,1.4fr) auto;align-items:center;gap:14px}
     .pellet-level progress{margin:0}
-    #pelletLevel{grid-column:3;white-space:nowrap}
+    #pelletLevel{grid-column:3;text-align:right}
     .alarm-summary{display:flex;align-items:center;gap:10px;margin-top:12px;padding:12px 18px;min-height:48px}
     .alarm-summary .mark{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
     .alarm-summary[data-state="clear"]{color:var(--green)}
@@ -230,7 +230,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       const levelMeter = element('pelletLevelMeter');
       levelMeter.hidden = !levelAvailable;
       levelMeter.value = levelAvailable ? status.pelletLevelPercent : 0;
-      set('pelletLevel', levelAvailable ? `${number(status.pelletLevelCm, integer)} cm (${number(status.pelletLevelPercent, integer)} %)` : '—');
+      set('pelletLevel', levelAvailable ? `${number(status.pelletLevelPercent, integer)} % (${number(status.pelletLevelCm, integer)} cm avstånd)` : '—');
       const alarm = status.alarm;
       element('alarmSummary').dataset.state = alarm < 0 ? 'unknown' : alarm > 0 ? 'active' : 'clear';
       set('alarmText', alarm < 0 ? 'Larmstatus okänd' : alarm === 0 ? 'Inga aktiva larm' : status.alarmText);

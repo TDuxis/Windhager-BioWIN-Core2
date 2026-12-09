@@ -38,16 +38,19 @@ int main() {
     assert(reading.updatedAt == 200 && reading.strength == 0x1234 && reading.temperatureC == 25.25f);
     assert(!sensor.update(nullptr, 0, 5202));
 
-    const auto full = frame(56, 0, 1920);
-    assert(sensor.update(full.data(), full.size(), UINT32_MAX - 100));
-    assert(reading.available(100) && reading.distanceCm == 56 && reading.percent() == 100);
+    const auto almostFull = frame(5, 0, 1920);
+    assert(sensor.update(almostFull.data(), almostFull.size(), UINT32_MAX - 100));
+    assert(reading.available(100) && reading.distanceCm == 5 && reading.percent() == 91);
     assert(reading.strength == 0 && reading.temperatureC == -16.0f);
 
-    const auto overFull = frame(400, 15, 2048);
-    assert(sensor.update(overFull.data(), overFull.size(), 110));
-    assert(reading.distanceCm == 400 && reading.percent() == 100);
-    const auto empty = frame(0, 15, 2048);
-    assert(sensor.update(empty.data(), empty.size(), 120));
-    assert(reading.available(120) && reading.distanceCm == 0 && reading.percent() == 0);
+    const auto empty = frame(56, 15, 2048);
+    assert(sensor.update(empty.data(), empty.size(), 110));
+    assert(reading.distanceCm == 56 && reading.percent() == 0);
+    const auto beyondEmpty = frame(400, 15, 2048);
+    assert(sensor.update(beyondEmpty.data(), beyondEmpty.size(), 120));
+    assert(reading.distanceCm == 400 && reading.percent() == 0);
+    const auto full = frame(0, 15, 2048);
+    assert(sensor.update(full.data(), full.size(), 130));
+    assert(reading.available(130) && reading.distanceCm == 0 && reading.percent() == 100);
     puts("TF-Luna framing, checksum, REST freshness and the display scale passed");
 }

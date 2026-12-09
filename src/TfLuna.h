@@ -4,7 +4,7 @@
 
 struct TfLunaReading {
     static constexpr uint32_t TimeoutMs = 5000;
-    static constexpr unsigned FullLevelCm = 56;
+    static constexpr unsigned EmptyDistanceCm = 56;
 
     uint32_t updatedAt = 0;
     uint16_t distanceCm = 0;
@@ -16,7 +16,9 @@ struct TfLunaReading {
     bool present(uint32_t now) const { return connected && now - updatedAt <= TimeoutMs; }
     bool available(uint32_t now) const { return connected && fresh(now); }
     unsigned percent() const {
-        return distanceCm >= FullLevelCm ? 100u : (100u * distanceCm + FullLevelCm / 2) / FullLevelCm;
+        if (distanceCm >= EmptyDistanceCm) return 0;
+        const unsigned filledCm = EmptyDistanceCm - distanceCm;
+        return (100u * filledCm + EmptyDistanceCm / 2) / EmptyDistanceCm;
     }
 };
 
