@@ -2,6 +2,7 @@
 #include "../src/Errors.h"
 #include "../src/ActiveLon.h"
 #include "../src/BioWinParameters.h"
+#include "../src/HeatNexusPeer.h"
 #include "../src/ScreenIdle.h"
 #include <cassert>
 #include <cmath>
@@ -372,6 +373,91 @@ void testScreenIdle() {
     assert(screen.update(122000, false) == Event::Sleep);
 }
 
+void testDiscovery() {
+    const lon::NodeLink link{60, 126, 0x54, 1, 1};
+    lon::Discovery discovery(link);
+    lon::Message msg;
+    const auto observe = [&](const Frame& frame, uint32_t now) {
+        size_t payload;
+        if (!lon::valid(frame.data(), frame.size()) ||
+            !lon::readHeader(frame.data(), frame.size() - 2, msg, payload)) return false;
+        discovery.track(msg, now);
+        if (!lon::parse(frame.data(), frame.size(), msg)) return false;
+        discovery.observe(msg, now);
+        return true;
+    };
+    auto traffic = session(10, 60, 0, {0x40, 0});
+    traffic.back() ^= 1;
+    assert(!observe(traffic, 1000) && !discovery.node(10).frames);
+    assert(observe(session(10, 60, 0, {0x40, 0}, 2), 1000) && !discovery.node(10).frames);
+    assert(observe(session(10, 60, 0, {0x40, 0}), 1000) && discovery.node(10).frames == 1);
+
+    uint8_t bytes[16];
+    auto probe = discovery.next(1000);
+    assert(probe.type == lon::Probe::Type::Identify && probe.node == 10);
+    assert(probe.build(bytes, link, 3) == 10);
+    assert(bytes[5] == 0x8a && bytes[7] == 3 && bytes[8] == 0x61 && bytes[9] == 1);
+    discovery.sent(probe, 1000);
+    assert(observe(session(10, 126, 0x23, {0x21, 1, 2, 3, 4, 5, 6, 0x90, 1, 0, 0x10,
+                                          1, 0x0a, 5, 0x88}), 1100));
+    assert(msg.neuronId && msg.neuronId[5] == 6 && msg.len == 8);
+    const auto* profile = lon::moduleProfile(discovery.node(10).program);
+    assert(profile && profile->function == 14 && profile->indices[1] == 35);
+
+    probe = discovery.next(1200);
+    assert(probe.type == lon::Probe::Type::Status && probe.node == 1);
+    assert(probe.build(bytes, link, 4) == 9 && bytes[5] == 0x81 && bytes[8] == 0x51);
+    discovery.sent(probe, 1200);
+    assert(observe(session(1, 126, 0x24, {0x31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 3, 0, 1}), 1250));
+    assert(probe.answeredBy(msg) && discovery.node(1).statusReply);
+    probe = discovery.next(1300);
+    assert(probe.node == 1 && probe.type == lon::Probe::Type::Identify);
+    discovery.sent(probe, 1300);
+    const auto read = discovery.next(1400);
+    assert(read.node == 10 && read.type == lon::Probe::Type::Fetch);
+    assert(observe(session(10, 126, 0x25, {0x33, 35, 0x11, 0x94}), 1500));
+    assert(discovery.node(10).values[1].value == 45 && discovery.node(10).values[1].fresh(1500));
+    assert(!discovery.node(10).values[1].fresh(121500));
+    assert(observe(session(10, 126, 0x25, {0x33, 36, 200}), 1500));
+    assert(discovery.node(10).values[3].value == 1);
+    assert(observe(session(10, 126, 0x25, {0x33, 35, 0x7f, 0xff}), 1600));
+    assert(std::isnan(discovery.node(10).values[1].value));
+
+    Listener listener(0x54, 1, 60, Profile::BioWin322);
+    biowin::ActiveLon scheduler(link);
+    lon::Discovery sweep(link);
+    const auto fresh = [](Signal) { return true; };
+    Frame out;
+    const auto send = [&](const uint8_t* d, size_t size) {
+        out.assign(d, d + size);
+        return true;
+    };
+    const auto extra = [](unsigned) { return -1; };
+    scheduler.poll(2499, true, nullptr, listener, fresh, send, extra, &sweep);
+    assert(out.empty());
+    scheduler.poll(2500, true, nullptr, listener, fresh, send, extra, &sweep);
+    assert(out.size() == 9 && out[5] == 0x81 && out[8] == 0x51);
+    out.clear();
+    scheduler.poll(4999, true, nullptr, listener, fresh, send, extra, &sweep);
+    assert(out.empty());
+    scheduler.poll(5000, true, nullptr, listener, fresh, send, extra, &sweep);
+    assert(out.size() == 9 && out[5] == 0x82 && out[8] == 0x51);
+}
+
+void testHeatNexusPeerPaths() {
+    heatnexus::PeerPath route;
+    using Kind = heatnexus::PeerPath::Kind;
+    assert(heatnexus::parsePeerPath("/api/1.0/lookup/1/10/32", route));
+    assert(route.node == 10 && route.function == 32 && route.kind == Kind::Menus);
+    assert(heatnexus::parsePeerPath("/api/1.0/lookup/1/10/32/0", route) && route.kind == Kind::Menu);
+    assert(heatnexus::parsePeerPath("/api/1.0/datapoint/1/10/0/1/21/0", route));
+    assert(route.kind == Kind::Value && route.group == 1 && route.member == 21);
+    assert(!heatnexus::parsePeerPath("/api/1.0/lookup/1/0/32", route));
+    assert(!heatnexus::parsePeerPath("/api/1.0/lookup/1/128/32", route));
+    assert(!heatnexus::parsePeerPath("/api/1.0/lookup/1/10/0/1/21/0/0", route));
+    assert(!heatnexus::parsePeerPath("/api/1.0/datapoint/1/10/32", route));
+}
+
 int main() {
     testExistingProtocol();
     testTrafficWithoutRequests();
@@ -383,5 +469,7 @@ int main() {
     testClockSync();
     testParametersAndStatus();
     testScreenIdle();
+    testDiscovery();
+    testHeatNexusPeerPaths();
     std::puts("LON, clock, burner status, parameter scanning and display timeout tests passed");
 }

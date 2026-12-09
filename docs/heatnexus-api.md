@@ -40,6 +40,36 @@ On BioWIN 3.22, authenticated HeatNexus polling keeps the additional
 NV reads active. They use the existing LON scheduler with at most one
 request per second. A datapoint needs a valid and fresh reply to show a value.
 
+## LON module discovery
+
+Core2 records the sender of valid frames on its configured LON domain and
+subnet. With transmission enabled and the bus active, it also sends
+[Query Status](https://downloads.echelon.com/support/documentation/manuals/routers/078-0018-01H_LonWorks_Router_Users_Guide.pdf#page=110)
+to otherwise unheard addresses in that subnet. Probes share the boiler's
+existing scheduler. The sweep repeats every 15 minutes after completion.
+
+The `/api/lon/nodes` page lists the sources heard, their last activity,
+whether they answered Query Status and their program ID when known.
+`complete` means the address sweep finished. A module can still be offline,
+on another subnet or silent to these requests.
+
+Query ID is attempted on detected peers. It is read-only and an installed
+node may require its respond-to-query bit to have already been enabled.
+Core2 leaves that bit alone and can also learn IDs from responses addressed
+to other controllers.
+
+Open `/api/lon/nodes` after OTA, then run `heatnexus.rediscover`. All heard
+peers are listed by `/api/1.0/lookup/1` and `/api/1.0/nodes` on the configured
+subnet. Enable **LON address space** in HeatNexus options for generic LON
+devices. The gateway's read-only node-number entity may need enabling in
+Home Assistant. It helps locate modules whose type is still unknown.
+
+Identified UML variants are advertised as heating circuits, with outdoor
+and flow temperatures, flow setpoint, pump and mixer signal. Identified
+B-PLM+ variants are advertised as buffers with the top sensor. These
+mappings use [Windhager XIFs in LonScan v0.4.2](https://github.com/g3gg0/LonScan/releases/tag/v0.4.2).
+The profiles are selected by exact program ID.
+
 Bench test using release's PlatformIO environment:
 - Check http://biowin-core2.local/ and /distance before and after upload.
 - curl --digest -u USER:123 http://biowin-core2.local/api/1.0/lookup/1

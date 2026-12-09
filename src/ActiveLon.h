@@ -1,5 +1,6 @@
 #pragma once
 #include "BioWin.h"
+#include "LonDiscovery.h"
 
 namespace biowin {
 struct ClockStamp {
@@ -30,7 +31,7 @@ private:
     static constexpr uint32_t replyTimeout = 800, minSpacing = 1000, clockTimeout = 15000;
     static constexpr uint8_t clockInput = 0x02; // BioWIN 3.22 nviTimeSet (LonScan).
     static constexpr uint16_t clockSelector = 0x100;
-    enum class Request { None, Value, Clock, Binding };
+    enum class Request { None, Value, Clock, Binding, Discovery };
 
     const lon::NodeLink link;
     ClockStage stage = ClockStage::Idle;
@@ -38,7 +39,8 @@ private:
     uint8_t nextTransaction = 0, pendingTransaction = 0, pendingIndex = 0, nextSignal = 0;
     unsigned nextExtraIndex = 0;
     bool preferExtra = false;
-    uint32_t lastSent = 0, startedAt = 0;
+    uint32_t lastSent = 0, startedAt = 0, lastProbeAt = 0;
+    lon::Probe pendingProbe;
 
     struct NoExtraReads { int operator()(unsigned) const { return -1; } };
 
@@ -61,9 +63,16 @@ public:
     void observe(const lon::Message& message, uint32_t now, const ClockStamp* reference) {
         if (pending == Request::None || now - lastSent >= replyTimeout ||
             !message.unicast || message.priority || message.domain != link.domain ||
-            message.source != link.node || message.sourceSubnet != link.subnet ||
+            message.sourceSubnet != link.subnet ||
             message.destination != link.source || message.destinationSubnet != link.sourceSubnet ||
             message.transaction != pendingTransaction) return;
+
+        if (pending == Request::Discovery) {
+            if (message.source == pendingProbe.node && pendingProbe.answeredBy(message))
+                pending = Request::None;
+            return;
+        }
+        if (message.source != link.node) return;
 
         if (pending == Request::Binding) {
             if (message.kind != lon::Kind::ConfigReply) return;
@@ -89,7 +98,7 @@ public:
 
     template<class Fresh, class Send, class Extra = NoExtraReads>
     void poll(uint32_t now, bool busActive, const ClockStamp* reference, const Listener& listener,
-              Fresh fresh, Send send, Extra extra = {}) {
+              Fresh fresh, Send send, Extra extra = {}, lon::Discovery* discovery = nullptr) {
         if (pending != Request::None && now - lastSent >= replyTimeout) expireRequest();
         if (stage == ClockStage::Queued && reference) {
             startedAt = now;
@@ -123,6 +132,20 @@ public:
             index = clockInput;
             command = 0x68;
         } else {
+            if (discovery && now - lastProbeAt >= 2500) {
+                const auto probe = discovery->next(now);
+                if (probe.node) {
+                    if (send(frame, probe.build(frame, link, nextTransaction))) {
+                        discovery->sent(probe, now);
+                        lastSent = lastProbeAt = now;
+                        pending = Request::Discovery;
+                        pendingProbe = probe;
+                        pendingTransaction = nextTransaction;
+                        nextTransaction = (nextTransaction + 1) & 0x0f;
+                    }
+                    return;
+                }
+            }
             if (preferExtra) {
                 index = extra(nextExtraIndex);
                 extraRead = index >= 0;

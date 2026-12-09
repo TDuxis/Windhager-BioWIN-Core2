@@ -1,4 +1,5 @@
 #include "MonitorWeb.h"
+#include "Config.h"
 #include "MonitorPage.h"
 #include "HeatNexusModel.h"
 #include <Arduino.h>
@@ -91,13 +92,49 @@ bool addHeatNexusMetadata(cJSON* object, const heatnexus::Datapoint& point) {
         cJSON_AddNumberToObject(object, "stepId", 0) &&
         cJSON_AddBoolToObject(object, "writeProt", true);
 }
+
+bool addModuleFunction(cJSON* functions, unsigned id, int type, const char* name) {
+    cJSON* entry = cJSON_CreateObject();
+    const bool added = entry && cJSON_AddNumberToObject(entry, "fctId", id) &&
+        cJSON_AddNumberToObject(entry, "fctType", type) &&
+        cJSON_AddStringToObject(entry, "name", name) &&
+        cJSON_AddBoolToObject(entry, "lock", false) && cJSON_AddItemToArray(functions, entry);
+    if (!added) cJSON_Delete(entry);
+    return added;
 }
 
-bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now) {
+esp_err_t sendMenuList(httpd_req_t* request, unsigned menu, unsigned count) {
+    cJSON* list = cJSON_CreateArray();
+    cJSON* entry = cJSON_CreateObject();
+    const bool complete = list && entry && cJSON_AddNumberToObject(entry, "id", menu) &&
+        cJSON_AddNumberToObject(entry, "count", count) && cJSON_AddItemToArray(list, entry);
+    if (!complete) cJSON_Delete(entry);
+    return sendJson(request, list, complete);
+}
+
+struct MenuPage { long offset; unsigned limit; };
+
+MenuPage menuPage(httpd_req_t* request, unsigned count) {
+    char query[96], argument[16];
+    MenuPage page{0, 10};
+    if (httpd_req_get_url_query_str(request, query, sizeof query) != ESP_OK) return page;
+    if (httpd_query_key_value(query, "offset", argument, sizeof argument) == ESP_OK)
+        page.offset = strtol(argument, nullptr, 10);
+    if (httpd_query_key_value(query, "count", argument, sizeof argument) == ESP_OK) {
+        const long requested = strtol(argument, nullptr, 10);
+        if (requested == -1) page.limit = count;
+        else if (requested > 0 && requested < long(page.limit)) page.limit = unsigned(requested);
+    }
+    return page;
+}
+}
+
+bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& values,
+                       const lon::Discovery& discovery, uint32_t now) {
     if (running()) return true;
     if (!lock) lock = xSemaphoreCreateMutex();
     if (!lock) return false;
-    update(snapshot, values, now);
+    update(snapshot, values, discovery, now);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.core_id = 0;
@@ -127,6 +164,9 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     httpd_uri_t distance = page;
     distance.uri = "/distance";
     distance.handler = serveDistance;
+    httpd_uri_t lonNodes = page;
+    lonNodes.uri = "/api/lon/nodes";
+    lonNodes.handler = serveLonNodes;
     httpd_uri_t heat = page;
     heat.uri = "/api/1.0/*";
     heat.handler = serveHeatNexus;
@@ -138,7 +178,8 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
         httpd_register_uri_handler(server, &status) != ESP_OK ||
         httpd_register_uri_handler(server, &alarms) != ESP_OK ||
         httpd_register_uri_handler(server, &parameters) != ESP_OK ||
-        httpd_register_uri_handler(server, &distance) != ESP_OK) {
+        httpd_register_uri_handler(server, &distance) != ESP_OK ||
+        httpd_register_uri_handler(server, &lonNodes) != ESP_OK) {
         httpd_stop(server);
         server = nullptr;
         return false;
@@ -146,11 +187,15 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     return true;
 }
 
-void MonitorWeb::update(const MonitorData& snapshot, const biowin::Parameters& values, uint32_t now) {
+void MonitorWeb::update(const MonitorData& snapshot, const biowin::Parameters& values,
+                        const lon::Discovery& discovery, uint32_t now) {
     // Drop a snapshot if the HTTP task is copying the previous one.
     if (xSemaphoreTake(lock, 0) != pdTRUE) return;
     data = snapshot;
     parameters = values;
+    for (unsigned address = 1; address <= lon::lastNode; ++address)
+        nodes[address] = discovery.node(address);
+    scannedThrough = discovery.scannedThrough();
     parametersAt = now;
     dataAt = xTaskGetTickCount();
     xSemaphoreGive(lock);
@@ -188,6 +233,13 @@ bool MonitorWeb::read(MonitorData& snapshot, biowin::Parameters* values) const {
     }
     xSemaphoreGive(lock);
     return fresh;
+}
+
+bool MonitorWeb::readNode(unsigned address, lon::NodeInfo& node) const {
+    if (xSemaphoreTake(lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+    node = nodes[address];
+    xSemaphoreGive(lock);
+    return true;
 }
 
 esp_err_t MonitorWeb::servePage(httpd_req_t* request) {
@@ -324,24 +376,195 @@ esp_err_t MonitorWeb::serveHeatNexus(httpd_req_t* request) {
     String path(request->uri);
     const int query = path.indexOf('?');
     if (query >= 0) path = path.substring(0, query);
-    String body;
     if (path == "/api/1.0/lookup/1" || path == "/api/1.0/nodes") {
-        char id[13];
-        snprintf(id, sizeof id, "%012llx",
-                 static_cast<unsigned long long>(ESP.getEfuseMac() & 0xffffffffffffULL));
-        body = String("[{\"nodeId\":60,\"subnet\":1,\"group\":\"1\",\"name\":\"BioWIN\",\"neuronId\":\"") + id +
-               "\",\"programId\":\"90010014030A0551\",\"device\":{\"id\":1,\"name\":\"BioWIN\"}";
-        if (path == "/api/1.0/lookup/1")
-            body += ",\"functions\":[{\"fctId\":0,\"fctType\":9,\"lock\":false,\"name\":\"BioWIN\"}]";
-        body += "}]";
-    } else if (path == "/api/1.0/info/deviceinfo") {
-        body = "{\"device\":\"BioWIN Core2 gateway\",\"version\":\"0.2.0\"}";
-    } else {
-        return web.serveHeatNexusValues(request, path.c_str());
+        return web.serveHeatNexusNodes(request, path == "/api/1.0/lookup/1");
     }
-    httpd_resp_set_type(request, "application/json; charset=utf-8");
-    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(request, body.c_str());
+    if (path == "/api/1.0/info/deviceinfo") {
+        httpd_resp_set_type(request, "application/json; charset=utf-8");
+        httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+        return httpd_resp_sendstr(request, "{\"device\":\"BioWIN Core2 gateway\",\"version\":\"0.3.0\"}");
+    }
+    heatnexus::PeerPath peer;
+    if (heatnexus::parsePeerPath(path.c_str(), peer) && peer.node != 60)
+        return web.serveHeatNexusPeer(request, peer);
+    return web.serveHeatNexusValues(request, path.c_str());
+}
+
+esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
+    auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
+    if (xSemaphoreTake(web.lock, pdMS_TO_TICKS(20)) != pdTRUE)
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "LON nodes unavailable");
+    const unsigned progress = web.scannedThrough;
+    xSemaphoreGive(web.lock);
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON* list = root ? cJSON_AddArrayToObject(root, "nodes") : nullptr;
+    bool complete = list && cJSON_AddNumberToObject(root, "domain", DOMAIN) &&
+        cJSON_AddNumberToObject(root, "subnet", BOILER_SUBNET) &&
+        cJSON_AddNumberToObject(root, "scannedThrough", progress) &&
+        cJSON_AddBoolToObject(root, "complete", progress == lon::lastNode);
+    for (unsigned address = 1; complete && address <= lon::lastNode; ++address) {
+        lon::NodeInfo peer;
+        if (!web.readNode(address, peer)) {
+            complete = false;
+            break;
+        }
+        if (!peer.frames) continue;
+        const auto* profile = lon::moduleProfile(peer.program);
+        const char* name = address == BOILER_NODE ? "BioWIN" : profile ? profile->name : "Okänd LON-nod";
+        char program[17], neuron[13];
+        snprintf(program, sizeof program, "%016llX", static_cast<unsigned long long>(peer.program));
+        snprintf(neuron, sizeof neuron, "%012llx", static_cast<unsigned long long>(peer.neuron));
+        cJSON* entry = cJSON_CreateObject();
+        const bool programAdded = entry && (peer.program
+            ? cJSON_AddStringToObject(entry, "programId", program) != nullptr
+            : cJSON_AddNullToObject(entry, "programId") != nullptr);
+        complete = programAdded && cJSON_AddStringToObject(entry, "name", name) &&
+            (!peer.neuron || cJSON_AddStringToObject(entry, "neuronId", neuron)) &&
+            cJSON_AddNumberToObject(entry, "nodeId", address) &&
+            cJSON_AddNumberToObject(entry, "frames", peer.frames) &&
+            cJSON_AddNumberToObject(entry, "lastSeenMs", uint32_t(millis() - peer.seenAt)) &&
+            cJSON_AddBoolToObject(entry, "statusReply", peer.statusReply) &&
+            cJSON_AddItemToArray(list, entry);
+        if (!complete) cJSON_Delete(entry);
+    }
+    return sendJson(request, root, complete);
+}
+
+esp_err_t MonitorWeb::serveHeatNexusNodes(httpd_req_t* request, bool functions) {
+    const uint64_t gateway = ESP.getEfuseMac() & 0xffffffffffffULL;
+    const auto addNode = [functions](cJSON* list, unsigned address, const char* name, uint64_t identity,
+                                    uint64_t program, int function, bool boiler) {
+        char id[13], programId[17];
+        snprintf(id, sizeof id, "%012llx", static_cast<unsigned long long>(identity));
+        snprintf(programId, sizeof programId, "%016llX", static_cast<unsigned long long>(program));
+        cJSON* entry = cJSON_CreateObject();
+        cJSON* device = entry ? cJSON_AddObjectToObject(entry, "device") : nullptr;
+        bool complete = device && cJSON_AddNumberToObject(device, "id", 1) &&
+            cJSON_AddStringToObject(device, "name", name) &&
+            cJSON_AddNumberToObject(entry, "nodeId", address) &&
+            cJSON_AddNumberToObject(entry, "subnet", BOILER_SUBNET) &&
+            cJSON_AddStringToObject(entry, "group", "1") &&
+            cJSON_AddStringToObject(entry, "name", name) &&
+            cJSON_AddStringToObject(entry, "neuronId", id) &&
+            (!program || cJSON_AddStringToObject(entry, "programId", programId));
+        if (complete && functions) {
+            cJSON* list = cJSON_AddArrayToObject(entry, "functions");
+            complete = list && (function < 0 || addModuleFunction(list, 0, function, name)) &&
+                (boiler || addModuleFunction(list, 32, -1, "NV's"));
+        }
+        complete = complete && cJSON_AddItemToArray(list, entry);
+        if (!complete) cJSON_Delete(entry);
+        return complete;
+    };
+
+    cJSON* list = cJSON_CreateArray();
+    bool complete = list && addNode(list, 60, "BioWIN", gateway, 0x90010014030A0551ULL, 9, true);
+    for (unsigned address = 1; complete && address <= lon::lastNode; ++address) {
+        if (address == BOILER_NODE || address == 60) continue;
+        lon::NodeInfo peer;
+        if (!readNode(address, peer)) {
+            complete = false;
+            break;
+        }
+        if (!peer.frames) continue;
+        const auto* profile = lon::moduleProfile(peer.program);
+        char name[24];
+        snprintf(name, sizeof name, "%s %u", profile ? profile->name : "LON-nod", address);
+        // Keep Home Assistant's device ID stable when a peer is later identified.
+        const uint64_t id = ((gateway ^ 0x020000000000ULL) & 0xffffffffff00ULL) | address;
+        complete = addNode(list, address, name, id, peer.program, profile ? profile->function : -1, false);
+    }
+    return sendJson(request, list, complete);
+}
+
+esp_err_t MonitorWeb::serveHeatNexusPeer(httpd_req_t* request, const heatnexus::PeerPath& route) {
+    using Kind = heatnexus::PeerPath::Kind;
+    lon::NodeInfo peer;
+    if (!readNode(route.node, peer))
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "LON node unavailable");
+    if (!peer.frames || route.node == BOILER_NODE)
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+
+    if (route.function == 32) {
+        if (route.kind == Kind::Menus) return sendMenuList(request, 0, 1);
+        if (route.group || route.member)
+            return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+        if (route.kind == Kind::Menu && menuPage(request, 1).offset > 0) {
+            cJSON* list = cJSON_CreateArray();
+            return sendJson(request, list, list != nullptr);
+        }
+        cJSON* entry = cJSON_CreateObject();
+        char value[8];
+        snprintf(value, sizeof value, "%u", route.node);
+        bool complete = entry && cJSON_AddStringToObject(entry, "value", value);
+        if (complete && route.kind != Kind::Value) {
+            char oid[24];
+            snprintf(oid, sizeof oid, "/1/%u/32/0/0/0", route.node);
+            complete = cJSON_AddStringToObject(entry, "OID", oid) &&
+                cJSON_AddNumberToObject(entry, "nvIndex", 0) &&
+                cJSON_AddStringToObject(entry, "nvName", "Core2 LON-nod") &&
+                cJSON_AddStringToObject(entry, "snvtName", "SNVT_count") &&
+                cJSON_AddNumberToObject(entry, "typeId", 4) &&
+                cJSON_AddBoolToObject(entry, "writeProt", true);
+        }
+        if (route.kind != Kind::Menu) return sendJson(request, entry, complete);
+        cJSON* list = cJSON_CreateArray();
+        const bool added = complete && list && cJSON_AddItemToArray(list, entry);
+        if (!added) cJSON_Delete(entry);
+        return sendJson(request, list, added);
+    }
+
+    const auto* profile = lon::moduleProfile(peer.program);
+    if (!profile || profile->function < 0)
+        return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+    const bool mixer = profile->function == 14;
+    const auto* points = mixer ? heatnexus::mixerPoints : heatnexus::bufferPoints;
+    const unsigned count = mixer ? lon::moduleValues : 1;
+    if (route.kind == Kind::Menus) return sendMenuList(request, 155, count);
+
+    const uint32_t now = millis();
+    const auto fill = [&](cJSON* entry, unsigned i) {
+        if (!entry) return false;
+        const auto& point = points[i];
+        const auto& sample = peer.values[i];
+        char value[32], oid[24];
+        heatnexus::formatValue(value, sizeof value, sample.fresh(now) ? sample.value : NAN, point.decimals);
+        if (!cJSON_AddStringToObject(entry, "value", value)) return false;
+        if (route.kind == Kind::Value) return true;
+        snprintf(oid, sizeof oid, "/1/%u/0/%u/%u/0", route.node, point.group, point.member);
+        return cJSON_AddStringToObject(entry, "OID", oid) &&
+            cJSON_AddNumberToObject(entry, "groupNr", point.group) &&
+            cJSON_AddNumberToObject(entry, "memberNr", point.member) &&
+            cJSON_AddStringToObject(entry, "name", point.name) &&
+            cJSON_AddNumberToObject(entry, "typeId", point.type) &&
+            cJSON_AddNumberToObject(entry, "subtypeId", -1) &&
+            cJSON_AddNumberToObject(entry, "unitId", point.unitId) &&
+            cJSON_AddStringToObject(entry, "unit", point.unit) &&
+            cJSON_AddBoolToObject(entry, "writeProt", true);
+    };
+    if (route.kind == Kind::Menu && route.group == 155) {
+        const auto page = menuPage(request, count);
+        cJSON* list = cJSON_CreateArray();
+        bool complete = list != nullptr;
+        unsigned written = 0;
+        for (unsigned i = 0; complete && i < count && written < page.limit; ++i) {
+            if (long(i) < page.offset) continue;
+            cJSON* entry = cJSON_CreateObject();
+            complete = fill(entry, i) && cJSON_AddItemToArray(list, entry);
+            if (!complete) cJSON_Delete(entry);
+            ++written;
+        }
+        return sendJson(request, list, complete);
+    }
+    if (route.kind != Kind::Menu) {
+        for (unsigned i = 0; i < count; ++i) {
+            if (points[i].group != route.group || points[i].member != route.member) continue;
+            cJSON* entry = cJSON_CreateObject();
+            return sendJson(request, entry, fill(entry, i));
+        }
+    }
+    return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
 }
 
 esp_err_t MonitorWeb::serveHeatNexusValues(httpd_req_t* request, const char* path) {
@@ -410,22 +633,13 @@ esp_err_t MonitorWeb::serveHeatNexusValues(httpd_req_t* request, const char* pat
         return sendJson(request, entry, fill(entry, *point));
     }
 
-    char argument[16];
-    long offset = 0;
-    unsigned limit = 10;
-    if (httpd_query_key_value(query, "offset", argument, sizeof argument) == ESP_OK)
-        offset = strtol(argument, nullptr, 10);
-    if (httpd_query_key_value(query, "count", argument, sizeof argument) == ESP_OK) {
-        const long count = strtol(argument, nullptr, 10);
-        if (count == -1) limit = heatnexus::menuCount(menu);
-        else if (count > 0 && count < long(limit)) limit = unsigned(count);
-    }
+    const auto page = menuPage(request, heatnexus::menuCount(menu));
     unsigned index = 0, written = 0;
     cJSON* list = cJSON_CreateArray();
     bool complete = list != nullptr;
     for (const auto& item : heatnexus::datapoints) {
-        if (!complete || written == limit) break;
-        if (item.menu != menu || long(index++) < offset) continue;
+        if (!complete || written == page.limit) break;
+        if (item.menu != menu || long(index++) < page.offset) continue;
         cJSON* entry = cJSON_CreateObject();
         complete = fill(entry, item) && cJSON_AddItemToArray(list, entry);
         if (!complete) cJSON_Delete(entry);

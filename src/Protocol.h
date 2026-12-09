@@ -8,13 +8,19 @@ inline uint16_t be(const uint8_t*p){return uint16_t(p[0])<<8|p[1];}
 inline bool valid(const uint8_t*p,size_t n){return n>=8&&crc(p,n-2)==be(p+n-2);}
 struct NodeLink { uint8_t node, source, domain, subnet, sourceSubnet; };
 
-inline size_t nvRequest(uint8_t* frame, NodeLink link, uint8_t command, uint8_t index,
-                        uint8_t transaction) {
+inline size_t request(uint8_t* frame, NodeLink link, uint8_t command, uint8_t transaction) {
     const uint8_t bytes[] = {1, 0x19, link.sourceSubnet, uint8_t(0x80 | link.source), link.subnet,
                              uint8_t(0x80 | link.node), link.domain, uint8_t(transaction & 15),
-                             command, index};
+                             command};
     memcpy(frame, bytes, sizeof bytes);
     return sizeof bytes;
+}
+
+inline size_t nvRequest(uint8_t* frame, NodeLink link, uint8_t command, uint8_t index,
+                        uint8_t transaction) {
+    const size_t size = request(frame, link, command, transaction);
+    frame[size] = index;
+    return size + 1;
 }
 
 inline size_t clockUpdate(uint8_t* frame, NodeLink link, uint16_t selector, const uint8_t* stamp) {
@@ -26,7 +32,7 @@ inline size_t clockUpdate(uint8_t* frame, NodeLink link, uint16_t selector, cons
     return sizeof header + 7;
 }
 enum class Kind { NvUpdate, NvPollReply, FetchReply, ConfigRequest, ConfigReply,
-                  DeviceId, DapReply, OtherRequest };
+                  DeviceId, StatusReply, DiscoveryRejected, DapReply, OtherRequest };
 
 struct Message {
     Kind kind = Kind::OtherRequest;
@@ -36,6 +42,7 @@ struct Message {
     bool unicast = false, priority = false;
     const uint8_t* data = nullptr;
     size_t len = 0;
+    const uint8_t* neuronId = nullptr;
 };
 
 inline bool readIndex(const uint8_t*& data, size_t& len, uint16_t& index) {
@@ -51,15 +58,14 @@ inline bool readIndex(const uint8_t*& data, size_t& len, uint16_t& index) {
     return true;
 }
 
-inline bool parse(const uint8_t* p, size_t n, Message& m) {
-    if (!valid(p, n) || (p[1] & 0xc3) != 1) return false; // Classic LON, 1-byte domain.
-    n -= 2;
-    const unsigned format = (p[1] >> 4) & 3;
+// The caller of readHeader has already verified the CRC. n excludes the CRC.
+inline bool readHeader(const uint8_t* p, size_t n, Message& m, size_t& pos) {
+    if (n < 6 || (p[1] & 0xc3) != 1) return false; // Classic LON, 1-byte domain.
     const unsigned address = (p[1] >> 2) & 3;
     const unsigned addressLengths[] = {3, 3, 4, 9};
     const bool groupAck = address == 2 && !(p[3] & 0x80);
-    size_t pos = 2 + addressLengths[address] + (groupAck ? 2 : 0);
-    if (pos + 1 >= n) return false;
+    pos = 2 + addressLengths[address] + (groupAck ? 2 : 0);
+    if (pos >= n) return false;
 
     m = Message{};
     m.sourceSubnet = p[2];
@@ -71,6 +77,16 @@ inline bool parse(const uint8_t* p, size_t n, Message& m) {
     }
     m.priority = (p[0] & 0x80) != 0;
     m.domain = p[pos++];
+    return true;
+}
+
+inline bool parse(const uint8_t* p, size_t n, Message& m) {
+    if (!valid(p, n)) return false;
+    n -= 2;
+    size_t pos;
+    if (!readHeader(p, n, m, pos)) return false;
+    if (pos >= n) return false;
+    const unsigned format = (p[1] >> 4) & 3;
 
     bool request = false, reply = false;
     if (format <= 1) {
@@ -112,8 +128,18 @@ inline bool parse(const uint8_t* p, size_t n, Message& m) {
     }
     if (reply && code == 0x21 && m.len == 14) {
         m.kind = Kind::DeviceId;
+        m.neuronId = m.data;
         m.data += 6; // Neuron ID precedes the 8-byte program ID.
         m.len = 8;
+        return true;
+    }
+    if (reply && code == 0x31 && m.len == 15) {
+        m.kind = Kind::StatusReply;
+        return true;
+    }
+    if (reply && (code == 0x01 || code == 0x11) && !m.len) {
+        m.kind = Kind::DiscoveryRejected;
+        m.key = code;
         return true;
     }
     if (reply && code == 0x0b && m.len >= 3 && m.data[0] == 0x01) {

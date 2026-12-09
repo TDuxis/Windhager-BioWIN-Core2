@@ -35,6 +35,7 @@ TfLuna pelletSensor;
 ScreenIdle screenIdle;
 biowin::Listener boiler(DOMAIN, BOILER_SUBNET, BOILER_NODE, BOILER_PROFILE);
 biowin::ActiveLon activeLon({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
+lon::Discovery lonDiscovery({BOILER_NODE, SOURCE_NODE, DOMAIN, BOILER_SUBNET, 1});
 biowin::Parameters parameters;
 WiFiClient net;PubSubClient mqtt(net);bool storageOK=false;
 const char* storageStatus = "Lagring: ej startad";
@@ -99,7 +100,11 @@ void receive(const uint8_t* frame, size_t length) {
     lastValidLonAt = now; // Bus::poll calls receive only for CRC-valid frames.
     validLonSeen = true;
     lon::Message message;
+    size_t payload;
+    if (length >= 2 && lon::readHeader(frame, length - 2, message, payload))
+        lonDiscovery.track(message, now);
     if (!lon::parse(frame, length, message)) return;
+    lonDiscovery.observe(message, now);
     if (BOILER_PROFILE == biowin::Profile::BioWin322 && message.domain == DOMAIN &&
         message.source == BOILER_NODE && message.sourceSubnet == BOILER_SUBNET) {
         parameters.observe(message, now);
@@ -259,7 +264,7 @@ void doBus() {
                        if (web.parameterViewActive()) return parameters.nextRead(start, now);
                        if (web.heatNexusActive()) return parameters.nextRead(start, now, heatnexus::pollsNv);
                        return -1;
-                   });
+                   }, &lonDiscovery);
 }
 
 const char* clockStatus() {
@@ -347,8 +352,8 @@ void webLoop() {
         snapshot.alarms[i] = alarmHistory.newest(i);
     }
 
-    if (web.running()) web.update(snapshot, parameters, now);
-    else if (!web.begin(snapshot, parameters, now)) {
+    if (web.running()) web.update(snapshot, parameters, lonDiscovery, now);
+    else if (!web.begin(snapshot, parameters, lonDiscovery, now)) {
         Serial.println("Web server start failed");
         return;
     }
