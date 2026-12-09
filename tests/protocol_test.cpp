@@ -331,6 +331,10 @@ void testParametersAndStatus() {
     biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
     assert(!strcmp(text, "Effektdrift (0503)"));
     assert(!strcmp(biowin::burnerState(0x0601), "Eftergång"));
+    state.data[0] = 8;
+    state.data[1] = 0;
+    biowin::formatParameter(text, sizeof text, biowin::NvType::BurnerState, state);
+    assert(!strcmp(text, "Self-test"));
     const auto* alarm = errorInfo(133);
     assert(alarm && !strcmp(alarm->text, "Överhettningsskydd utlöst"));
 

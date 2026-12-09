@@ -14,6 +14,7 @@ inline const char* burnerState(uint16_t code) {
         case 0x0502: return "Modulering";
         case 0x0600: case 0x0601: return "Eftergång";
         case 0x0611: return "Utbränd";
+        case 0x0800: return "Self-test"; // Observed on BioWIN 3.22 with InfoWIN 2.50.
         default: return nullptr;
     }
 }
