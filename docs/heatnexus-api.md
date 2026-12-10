@@ -43,22 +43,25 @@ request per second. A datapoint needs a valid and fresh reply to show a value.
 ## LON module discovery
 
 Core2 records the sender of valid frames on its configured LON domain and
-subnet. With transmission enabled and the bus active, it also sends
+subnet as soon as it starts. Open **System** on the Core2 web page and select
+**Sök LON-moduler** to start a sweep. With transmission enabled and the bus
+active, Core2 sends
 [Query Status](https://downloads.echelon.com/support/documentation/manuals/routers/078-0018-01H_LonWorks_Router_Users_Guide.pdf#page=110)
-to otherwise unheard addresses in that subnet. Probes share the boiler's
-existing scheduler. The sweep repeats every 15 minutes after completion.
+to unheard addresses in that subnet. Probes share the boiler's existing
+scheduler, with at least 2.5 seconds between module probes. One sweep can take
+several minutes. The system page shows progress and the list of detected nodes.
 
 The `/api/lon/nodes` page lists the sources heard, their last activity,
 whether they answered Query Status and their program ID when known.
 `complete` means the address sweep finished. A module can still be offline,
 on another subnet or silent to these requests.
 
-Query ID is attempted on detected peers. It is read-only and an installed
+During the sweep Core2 attempts Query ID on detected peers. It is read-only and an installed
 node may require its respond-to-query bit to have already been enabled.
 Core2 leaves that bit alone and can also learn IDs from responses addressed
 to other controllers.
 
-Open `/api/lon/nodes` after OTA, then run `heatnexus.rediscover`. All heard
+Once the sweep is done, run `heatnexus.rediscover`. All heard
 peers are listed by `/api/1.0/lookup/1` and `/api/1.0/nodes` on the configured
 subnet. Enable **LON address space** in HeatNexus options for generic LON
 devices. The gateway's read-only node-number entity may need enabling in

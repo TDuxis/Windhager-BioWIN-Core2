@@ -11,6 +11,7 @@
 #include <freertos/semphr.h>
 
 class MonitorWeb {
+    enum class ScanRequest : uint8_t { Idle, Queued, Running };
     httpd_handle_t server = nullptr;
     heatnexus::Digest digest;
     SemaphoreHandle_t lock = nullptr;
@@ -18,6 +19,8 @@ class MonitorWeb {
     biowin::Parameters parameters{};
     lon::NodeInfo nodes[lon::lastNode + 1];
     unsigned scannedThrough = 0;
+    bool scanComplete = false;
+    std::atomic<ScanRequest> scanRequest{ScanRequest::Idle};
     uint32_t parametersAt = 0;
     std::atomic<TickType_t> parameterRequestAt{0};
     std::atomic<TickType_t> heatNexusRequestAt{0};
@@ -32,6 +35,7 @@ class MonitorWeb {
     static esp_err_t serveParameters(httpd_req_t* request);
     static esp_err_t serveDistance(httpd_req_t* request);
     static esp_err_t serveLonNodes(httpd_req_t* request);
+    static esp_err_t startLonScan(httpd_req_t* request);
     esp_err_t serveHeatNexusNodes(httpd_req_t* request, bool functions);
     esp_err_t serveHeatNexusPeer(httpd_req_t* request, const heatnexus::PeerPath& route);
     esp_err_t serveHeatNexusValues(httpd_req_t* request, const char* path);
@@ -48,4 +52,5 @@ public:
     void updatePelletLevel(const TfLunaReading& reading);
     bool parameterViewActive() const;
     bool heatNexusActive() const;
+    bool takeLonScanRequest();
 };

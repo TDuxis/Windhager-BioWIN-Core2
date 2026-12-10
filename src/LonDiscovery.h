@@ -86,7 +86,7 @@ class Discovery {
     const NodeLink link;
     NodeInfo nodes[lastNode + 1];
     unsigned nextAddress = 1, valueCursor = 0;
-    uint32_t scanFinished = 0;
+    bool scanStarted = false, scanRunning = false;
     bool preferValues = false;
 
     bool isPeer(uint8_t node) const { return node && node <= lastNode && node != link.source; }
@@ -125,6 +125,15 @@ public:
 
     const NodeInfo& node(unsigned address) const { return nodes[address]; }
     unsigned scannedThrough() const { return nextAddress - 1; }
+    bool scanComplete() const { return scanStarted && !scanRunning; }
+
+    void startScan() {
+        if (scanRunning) return;
+        scanStarted = scanRunning = true;
+        nextAddress = 1;
+        preferValues = false;
+        for (auto& peer : nodes) peer.identifiedAt = 0;
+    }
 
     void track(const Message& header, uint32_t now) {
         if (header.domain != link.domain || header.sourceSubnet != link.subnet ||
@@ -162,6 +171,9 @@ public:
     }
 
     Probe next(uint32_t now) {
+        if (!scanStarted) return {};
+        if (!scanRunning) return moduleProbe(now);
+
         // Query ID is read-only. A commissioned node may answer only when its
         // respond-to-query bit has already been enabled by a network manager.
         for (unsigned node = 1; node <= lastNode; ++node) {
@@ -178,18 +190,15 @@ public:
             const auto probe = moduleProbe(now);
             if (probe.node) return probe;
         }
-        if (scanFinished && now - scanFinished >= scanInterval) {
-            scanFinished = 0;
-            nextAddress = 1;
-        }
         while (nextAddress <= lastNode && (!isPeer(uint8_t(nextAddress)) ||
-               nextAddress == link.node || nodes[nextAddress].frames)) ++nextAddress;
+               nextAddress == link.node || (nodes[nextAddress].frames &&
+               now - nodes[nextAddress].seenAt < scanInterval))) ++nextAddress;
         if (nextAddress <= lastNode) {
             Probe probe;
             probe.node = uint8_t(nextAddress);
             return probe;
         }
-        if (!scanFinished) scanFinished = now;
+        scanRunning = false;
         return preferValues ? Probe{} : moduleProbe(now);
     }
 

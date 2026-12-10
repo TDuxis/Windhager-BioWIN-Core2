@@ -32,7 +32,7 @@ struct MonitorData {
     const char* version;
     const char* buildDate;
     char state[24], time[9], boilerTime[9], ssid[33];
-    bool wifi, lon, ntp, storage, clockVerified;
+    bool wifi, lon, lonTx, ntp, storage, clockVerified;
     uint32_t goodFrames, badFrames, sentFrames;
     unsigned alarmCount;
     Alarm alarms[ALARM_CAPACITY]; // Newest first.

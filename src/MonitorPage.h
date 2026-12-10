@@ -70,6 +70,12 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     .details dt,.details dd{font-size:.9rem;overflow-wrap:anywhere}
     .details dt{color:var(--muted)}.details dd{text-align:right}
     #clockStatus[data-verified="true"]{color:var(--green)}
+    .lon-actions{margin-top:12px;padding-top:12px;border-top:1px solid var(--edge)}
+    .lon-actions button{border:1px solid var(--edge);border-radius:8px;padding:7px 12px;
+      background:var(--raised);color:var(--ink);cursor:pointer}
+    .lon-actions button:disabled{opacity:.55;cursor:default}
+    #lonScanStatus,#lonNodeList{color:var(--muted);font-size:.85rem}
+    #lonScanStatus{margin-top:8px}#lonNodeList{margin:8px 0 0;padding-left:20px}
     #history{padding:0;margin:0;list-style:none}
     #history li{display:flex;justify-content:space-between;align-items:baseline;gap:12px;
       padding:13px 15px;border-bottom:1px solid var(--edge)}
@@ -155,6 +161,11 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
           <div><dt>CRC-fel</dt><dd class="counter" id="badFrames">—</dd></div>
           <div><dt>Sända telegram</dt><dd class="counter" id="sentFrames">—</dd></div>
         </dl>
+        <div class="lon-actions">
+          <button type="button" id="lonScan" disabled>Sök LON-moduler</button>
+          <p id="lonScanStatus" role="status">Hämtar LON-noder …</p>
+          <ul id="lonNodeList" aria-label="Upptäckta LON-noder" hidden></ul>
+        </div>
       </div>
       <div class="panel">
         <h2>Klocka</h2>
@@ -185,6 +196,8 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     let activePage = 'overview';
     let alarmRequest = false;
     let parameterRequest = false;
+    let lonRequest = false;
+    let scanStarting = false;
     const parameterRows = new Map();
 
     for (const button of document.querySelectorAll('nav button')) {
@@ -197,20 +210,63 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
         }
         if (activePage === 'alarms') updateAlarms();
         if (activePage === 'parameters') updateParameters();
+        if (activePage === 'system') updateLon();
       });
     }
 
-    async function readJson(path) {
+    async function readJson(path, options = {}) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
       try {
-        const response = await fetch(path, {cache: 'no-store', signal: controller.signal});
+        const response = await fetch(path, {...options, cache: 'no-store', signal: controller.signal});
         if (!response.ok) throw new Error('HTTP ' + response.status);
         return await response.json();
       } finally {
         clearTimeout(timer);
       }
     }
+
+    async function updateLon() {
+      if (lonRequest || scanStarting) return;
+      lonRequest = true;
+      try {
+        const status = await readJson('/api/lon/nodes');
+        if (scanStarting) return;
+        const progress = `Adress ${status.scannedThrough} av 127`;
+        set('lonScanStatus', status.scanning
+          ? (status.canScan ? `Söker … ${progress}` : `Sökningen väntar på LON · ${progress}`)
+          : status.complete ? 'Sökningen är klar' : 'Lyssnar efter LON-noder');
+        element('lonScan').disabled = status.scanning || !status.canScan;
+        const list = element('lonNodeList');
+        const rows = status.nodes.map(node => {
+          const item = document.createElement('li');
+          item.textContent = `Nod ${node.nodeId} · ${node.name} · ${node.frames} telegram`;
+          return item;
+        });
+        list.replaceChildren(...rows);
+        list.hidden = !rows.length;
+      } catch {
+        if (!scanStarting) {
+          set('lonScanStatus', 'Kunde inte hämta LON-noder');
+          element('lonScan').disabled = true;
+        }
+      } finally {
+        lonRequest = false;
+      }
+    }
+
+    element('lonScan').addEventListener('click', async () => {
+      scanStarting = true;
+      element('lonScan').disabled = true;
+      try {
+        await readJson('/api/lon/scan', {method: 'POST', headers: {'X-BioWIN-Scan': '1'}});
+        set('lonScanStatus', 'Sökningen har startat');
+      } catch {
+        set('lonScanStatus', 'Kunde inte starta LON-sökningen');
+      } finally {
+        scanStarting = false;
+      }
+    });
 
     function connectionIndicator(id, name, up) {
       element(id).dataset.up = String(up);
@@ -319,6 +375,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       }
       if (activePage === 'alarms') await updateAlarms();
       if (activePage === 'parameters' && !document.hidden) await updateParameters();
+      if (activePage === 'system' && !document.hidden) await updateLon();
       setTimeout(refresh, 2500);
     }
     refresh();

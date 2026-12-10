@@ -139,7 +139,7 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.core_id = 0;
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 9;
     config.stack_size = 8192;
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
@@ -167,6 +167,10 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     httpd_uri_t lonNodes = page;
     lonNodes.uri = "/api/lon/nodes";
     lonNodes.handler = serveLonNodes;
+    httpd_uri_t lonScan = page;
+    lonScan.uri = "/api/lon/scan";
+    lonScan.method = HTTP_POST;
+    lonScan.handler = startLonScan;
     httpd_uri_t heat = page;
     heat.uri = "/api/1.0/*";
     heat.handler = serveHeatNexus;
@@ -179,7 +183,8 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
         httpd_register_uri_handler(server, &alarms) != ESP_OK ||
         httpd_register_uri_handler(server, &parameters) != ESP_OK ||
         httpd_register_uri_handler(server, &distance) != ESP_OK ||
-        httpd_register_uri_handler(server, &lonNodes) != ESP_OK) {
+        httpd_register_uri_handler(server, &lonNodes) != ESP_OK ||
+        httpd_register_uri_handler(server, &lonScan) != ESP_OK) {
         httpd_stop(server);
         server = nullptr;
         return false;
@@ -196,6 +201,11 @@ void MonitorWeb::update(const MonitorData& snapshot, const biowin::Parameters& v
     for (unsigned address = 1; address <= lon::lastNode; ++address)
         nodes[address] = discovery.node(address);
     scannedThrough = discovery.scannedThrough();
+    scanComplete = discovery.scanComplete();
+    if (scanComplete) {
+        auto expected = ScanRequest::Running;
+        scanRequest.compare_exchange_strong(expected, ScanRequest::Idle);
+    }
     parametersAt = now;
     dataAt = xTaskGetTickCount();
     xSemaphoreGive(lock);
@@ -222,6 +232,11 @@ bool MonitorWeb::parameterViewActive() const {
 bool MonitorWeb::heatNexusActive() const {
     const TickType_t lastRequest = heatNexusRequestAt.load();
     return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(300000);
+}
+
+bool MonitorWeb::takeLonScanRequest() {
+    auto expected = ScanRequest::Queued;
+    return scanRequest.compare_exchange_strong(expected, ScanRequest::Running);
 }
 
 bool MonitorWeb::read(MonitorData& snapshot, biowin::Parameters* values) const {
@@ -394,7 +409,10 @@ esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
     auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
     if (xSemaphoreTake(web.lock, pdMS_TO_TICKS(20)) != pdTRUE)
         return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "LON nodes unavailable");
-    const unsigned progress = web.scannedThrough;
+    const auto scan = web.scanRequest.load();
+    const unsigned progress = scan == ScanRequest::Queued ? 0 : web.scannedThrough;
+    const bool finished = scan == ScanRequest::Idle && web.scanComplete;
+    const bool canScan = web.data.lon && web.data.lonTx;
     xSemaphoreGive(web.lock);
 
     cJSON* root = cJSON_CreateObject();
@@ -402,7 +420,9 @@ esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
     bool complete = list && cJSON_AddNumberToObject(root, "domain", DOMAIN) &&
         cJSON_AddNumberToObject(root, "subnet", BOILER_SUBNET) &&
         cJSON_AddNumberToObject(root, "scannedThrough", progress) &&
-        cJSON_AddBoolToObject(root, "complete", progress == lon::lastNode);
+        cJSON_AddBoolToObject(root, "canScan", canScan) &&
+        cJSON_AddBoolToObject(root, "scanning", scan != ScanRequest::Idle) &&
+        cJSON_AddBoolToObject(root, "complete", finished);
     for (unsigned address = 1; complete && address <= lon::lastNode; ++address) {
         lon::NodeInfo peer;
         if (!web.readNode(address, peer)) {
@@ -429,6 +449,33 @@ esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
         if (!complete) cJSON_Delete(entry);
     }
     return sendJson(request, root, complete);
+}
+
+esp_err_t MonitorWeb::startLonScan(httpd_req_t* request) {
+    char command[2];
+    // A cross-origin form cannot send this header. CORS is disabled.
+    if (request->content_len ||
+        httpd_req_get_hdr_value_str(request, "X-BioWIN-Scan", command, sizeof command) != ESP_OK ||
+        strcmp(command, "1") != 0)
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid scan request");
+
+    auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
+    if (xSemaphoreTake(web.lock, pdMS_TO_TICKS(20)) != pdTRUE)
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "LON nodes unavailable");
+    const bool canScan = web.data.lon && web.data.lonTx &&
+        xTaskGetTickCount() - web.dataAt < pdMS_TO_TICKS(6000);
+    if (canScan) {
+        auto expected = ScanRequest::Idle;
+        web.scanRequest.compare_exchange_strong(expected, ScanRequest::Queued);
+    }
+    xSemaphoreGive(web.lock);
+    if (!canScan) {
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        return httpd_resp_sendstr(request, "LON transmission unavailable");
+    }
+    httpd_resp_set_status(request, "202 Accepted");
+    httpd_resp_set_type(request, "application/json");
+    return httpd_resp_sendstr(request, "{\"scanning\":true}");
 }
 
 esp_err_t MonitorWeb::serveHeatNexusNodes(httpd_req_t* request, bool functions) {

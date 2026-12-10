@@ -391,6 +391,8 @@ void testDiscovery() {
     assert(!observe(traffic, 1000) && !discovery.node(10).frames);
     assert(observe(session(10, 60, 0, {0x40, 0}, 2), 1000) && !discovery.node(10).frames);
     assert(observe(session(10, 60, 0, {0x40, 0}), 1000) && discovery.node(10).frames == 1);
+    assert(!discovery.next(1000).node && !discovery.scanComplete());
+    discovery.startScan();
 
     uint8_t bytes[16];
     auto probe = discovery.next(1000);
@@ -433,6 +435,9 @@ void testDiscovery() {
         return true;
     };
     const auto extra = [](unsigned) { return -1; };
+    scheduler.poll(2498, true, nullptr, listener, fresh, send, extra, &sweep);
+    assert(out.empty() && sweep.scannedThrough() == 0);
+    sweep.startScan();
     scheduler.poll(2499, true, nullptr, listener, fresh, send, extra, &sweep);
     assert(out.empty());
     scheduler.poll(2500, true, nullptr, listener, fresh, send, extra, &sweep);
@@ -442,6 +447,19 @@ void testDiscovery() {
     assert(out.empty());
     scheduler.poll(5000, true, nullptr, listener, fresh, send, extra, &sweep);
     assert(out.size() == 9 && out[5] == 0x82 && out[8] == 0x51);
+
+    unsigned probes = 2;
+    for (uint32_t now = 7500; !sweep.scanComplete(); now += 2500) {
+        const auto next = sweep.next(now);
+        if (!next.node) break;
+        assert(next.type == lon::Probe::Type::Status && next.node != 60 && next.node != 126);
+        assert(++probes <= lon::lastNode - 2);
+        sweep.sent(next, now);
+    }
+    assert(sweep.scanComplete() && sweep.scannedThrough() == lon::lastNode);
+    assert(probes == lon::lastNode - 2 && !sweep.next(1200000).node);
+    sweep.startScan();
+    assert(!sweep.scanComplete() && sweep.scannedThrough() == 0 && sweep.next(1200100).node == 1);
 }
 
 void testHeatNexusPeerPaths() {

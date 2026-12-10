@@ -237,6 +237,7 @@ void doBus() {
     int period;
     const bool timeValid = localClock(stamp, &period);
     const bool active = lonActive();
+    if (active && web.takeLonScanRequest()) lonDiscovery.startScan();
     if (AUTO_CLOCK && active && timeValid && !activeLon.clockBusy() &&
         (period != autoPeriod || (!activeLon.clockOK() && now - autoAttemptAt >= 1800000))) {
         activeLon.queueClock();
@@ -340,6 +341,7 @@ void webLoop() {
     snprintf(snapshot.ssid, sizeof snapshot.ssid, "%s", ssid.c_str());
     snapshot.wifi = true;
     snapshot.lon = lonActive();
+    snapshot.lonTx = bus.canTransmit();
     snapshot.ntp = ntpSynced.load();
     snapshot.storage = storageOK;
     snapshot.storageStatus = storageStatus;
