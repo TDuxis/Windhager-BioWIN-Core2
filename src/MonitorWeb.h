@@ -25,6 +25,7 @@ class MonitorWeb {
     std::atomic<TickType_t> parameterRequestAt{0};
     std::atomic<TickType_t> heatNexusRequestAt{0};
     std::atomic<TickType_t> moduleRequestAt{0};
+    std::atomic<TickType_t> restartRequestedAt{0};
     TickType_t dataAt = 0;
     portMUX_TYPE levelLock = portMUX_INITIALIZER_UNLOCKED;
     TfLunaReading level;
@@ -37,6 +38,7 @@ class MonitorWeb {
     static esp_err_t serveDistance(httpd_req_t* request);
     static esp_err_t serveLonNodes(httpd_req_t* request);
     static esp_err_t startLonScan(httpd_req_t* request);
+    static esp_err_t requestRestart(httpd_req_t* request);
     esp_err_t serveHeatNexusNodes(httpd_req_t* request, bool functions);
     esp_err_t serveHeatNexusPeer(httpd_req_t* request, const heatnexus::PeerPath& route);
     esp_err_t serveHeatNexusValues(httpd_req_t* request, const char* path);
@@ -55,4 +57,5 @@ public:
     bool heatNexusActive() const;
     bool moduleReadActive() const;
     bool takeLonScanRequest();
+    bool restartDue() const;
 };

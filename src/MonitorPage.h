@@ -70,8 +70,8 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     .details dt,.details dd{font-size:.9rem;overflow-wrap:anywhere}
     .details dt{color:var(--muted)}.details dd{text-align:right}
     #clockStatus[data-verified="true"]{color:var(--green)}
-    .lon-actions{margin-top:12px;padding-top:12px;border-top:1px solid var(--edge)}
-    .lon-actions button{border:1px solid var(--edge);border-radius:8px;padding:7px 12px;
+    .lon-actions,.restart-actions{margin-top:12px;padding-top:12px;border-top:1px solid var(--edge)}
+    .lon-actions button,.restart-actions button{border:1px solid var(--edge);border-radius:8px;padding:7px 12px;
       background:var(--raised);color:var(--ink);cursor:pointer}
     .lon-actions button:disabled{opacity:.55;cursor:default}
     #lonScanStatus,#lonNodeList{color:var(--muted);font-size:.85rem}
@@ -179,10 +179,14 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
         <h2>Core2</h2>
         <dl class="details">
           <div><dt>Wi-Fi-nätverk</dt><dd id="ssid">—</dd></div>
+          <div><dt>IP-adress</dt><dd class="counter" id="ipAddress">—</dd></div>
           <div><dt>Lagring</dt><dd id="storage">—</dd></div>
           <div><dt>Programversion</dt><dd id="version">—</dd></div>
           <div><dt>Byggdatum</dt><dd id="buildDate">—</dd></div>
         </dl>
+        <form id="restartForm" class="restart-actions" method="post" action="/api/restart">
+          <button type="submit">Starta om M5</button>
+        </form>
       </div>
     </section>
   </main>
@@ -199,6 +203,10 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     let lonRequest = false;
     let scanStarting = false;
     const parameterRows = new Map();
+
+    element('restartForm').addEventListener('submit', event => {
+      if (!window.confirm('Starta om M5? Webbanslutningen bryts en kort stund.')) event.preventDefault();
+    });
 
     for (const button of document.querySelectorAll('nav button')) {
       button.addEventListener('click', () => {
@@ -293,7 +301,7 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
       set('ntp', status.ntp ? 'Tid giltig' : 'Väntar på tid');
       set('storage', status.storageStatus ? status.storageStatus.replace(/^Lagring:? /, '') :
         (status.storage ? 'OK' : 'Ej tillgänglig'));
-      for (const field of ['ssid', 'boilerTime', 'txStatus', 'version', 'buildDate']) {
+      for (const field of ['ssid', 'ipAddress', 'boilerTime', 'txStatus', 'version', 'buildDate']) {
         set(field, status[field] || '—');
       }
       set('clockStatus', status.clockStatus.replace(/^Klocka: /, ''));
@@ -380,5 +388,17 @@ static constexpr char monitorPage[] = R"BIOWIN(<!doctype html>
     }
     refresh();
   </script>
+</body>
+</html>)BIOWIN";
+
+static constexpr char restartPage[] = R"BIOWIN(<!doctype html>
+<html lang="sv">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="12; url=/">
+<title>M5 startar om</title>
+<body style="color-scheme:dark;background:#101619;color:#f1f5ef;font:16px system-ui;margin:2rem">
+  <h1>M5 startar om</h1>
+  <p><a href="/">Öppna översikten igen</a></p>
 </body>
 </html>)BIOWIN";

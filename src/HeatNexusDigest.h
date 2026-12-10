@@ -70,7 +70,7 @@ public:
             if (httpd_req_get_hdr_value_str(req, "Authorization", header, sizeof header) == ESP_OK) {
                 String a(header);
                 const String uri = field(a, "uri"), nc = field(a, "nc"), cn = field(a, "cnonce");
-                const String method = req->method == HTTP_GET ? "GET" : "PUT";
+                const String method = http_method_str(static_cast<httpd_method_t>(req->method));
                 const String h1 = md5(String("USER:BioWIN gateway:") + HEATNEXUS_PASSWORD);
                 const String h2 = md5(method + ":" + uri);
                 const String expected = md5(h1 + ":" + nonce + ":" + nc + ":" + cn + ":auth:" + h2);

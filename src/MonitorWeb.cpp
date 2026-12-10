@@ -139,7 +139,7 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.core_id = 0;
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.max_uri_handlers = 9;
+    config.max_uri_handlers = 10;
     config.stack_size = 8192;
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
@@ -171,6 +171,10 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
     lonScan.uri = "/api/lon/scan";
     lonScan.method = HTTP_POST;
     lonScan.handler = startLonScan;
+    httpd_uri_t restart = page;
+    restart.uri = "/api/restart";
+    restart.method = HTTP_POST;
+    restart.handler = requestRestart;
     httpd_uri_t heat = page;
     heat.uri = "/api/1.0/*";
     heat.handler = serveHeatNexus;
@@ -184,7 +188,8 @@ bool MonitorWeb::begin(const MonitorData& snapshot, const biowin::Parameters& va
         httpd_register_uri_handler(server, &parameters) != ESP_OK ||
         httpd_register_uri_handler(server, &distance) != ESP_OK ||
         httpd_register_uri_handler(server, &lonNodes) != ESP_OK ||
-        httpd_register_uri_handler(server, &lonScan) != ESP_OK) {
+        httpd_register_uri_handler(server, &lonScan) != ESP_OK ||
+        httpd_register_uri_handler(server, &restart) != ESP_OK) {
         httpd_stop(server);
         server = nullptr;
         return false;
@@ -244,6 +249,11 @@ bool MonitorWeb::takeLonScanRequest() {
     return scanRequest.compare_exchange_strong(expected, ScanRequest::Running);
 }
 
+bool MonitorWeb::restartDue() const {
+    const TickType_t requested = restartRequestedAt.load();
+    return requested && xTaskGetTickCount() - requested >= pdMS_TO_TICKS(1500);
+}
+
 bool MonitorWeb::read(MonitorData& snapshot, biowin::Parameters* values) const {
     if (xSemaphoreTake(lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
     const bool fresh = xTaskGetTickCount() - dataAt < pdMS_TO_TICKS(6000);
@@ -266,6 +276,27 @@ esp_err_t MonitorWeb::servePage(httpd_req_t* request) {
     httpd_resp_set_type(request, "text/html; charset=utf-8");
     httpd_resp_set_hdr(request, "Cache-Control", "no-cache");
     return httpd_resp_send(request, monitorPage, sizeof monitorPage - 1);
+}
+
+esp_err_t MonitorWeb::requestRestart(httpd_req_t* request) {
+    char host[80], origin[96];
+    constexpr char scheme[] = "http://";
+    if (request->content_len ||
+        httpd_req_get_hdr_value_str(request, "Host", host, sizeof host) != ESP_OK ||
+        httpd_req_get_hdr_value_str(request, "Origin", origin, sizeof origin) != ESP_OK ||
+        strncmp(origin, scheme, sizeof scheme - 1) || strcmp(origin + sizeof scheme - 1, host))
+        return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN, "Invalid restart request");
+
+    auto& web = *static_cast<MonitorWeb*>(request->user_ctx);
+    if (!web.digest.authenticate(request)) return ESP_OK;
+
+    httpd_resp_set_status(request, "202 Accepted");
+    httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t result = httpd_resp_sendstr(request, restartPage);
+    if (result == ESP_OK && !web.restartRequestedAt.load())
+        web.restartRequestedAt.store(xTaskGetTickCount());
+    return result;
 }
 
 esp_err_t MonitorWeb::serveStatus(httpd_req_t* request) {
@@ -295,6 +326,7 @@ esp_err_t MonitorWeb::serveStatus(httpd_req_t* request) {
         cJSON_AddStringToObject(root, "storageStatus", snapshot.storageStatus) &&
         cJSON_AddBoolToObject(root, "clockVerified", snapshot.clockVerified) &&
         cJSON_AddStringToObject(root, "ssid", snapshot.ssid) &&
+        cJSON_AddStringToObject(root, "ipAddress", snapshot.ipAddress) &&
         cJSON_AddStringToObject(root, "time", snapshot.time) &&
         cJSON_AddStringToObject(root, "boilerTime", snapshot.boilerTime) &&
         cJSON_AddStringToObject(root, "clockStatus", snapshot.clockStatus) &&

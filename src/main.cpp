@@ -311,6 +311,16 @@ bool formatLocalTime(char* buffer, size_t length) {
     return strftime(buffer, length, "%H:%M", &local) != 0;
 }
 
+void formatWifiIp(char (&address)[16]) {
+    address[0] = '\0';
+    if (WiFi.status() != WL_CONNECTED) return;
+    const IPAddress ip = WiFi.localIP();
+    if (uint32_t(ip)) {
+        snprintf(address, sizeof address, "%u.%u.%u.%u",
+                 unsigned(ip[0]), unsigned(ip[1]), unsigned(ip[2]), unsigned(ip[3]));
+    }
+}
+
 void webLoop() {
     if (WiFi.status() != WL_CONNECTED) return;
     static uint32_t updatedAt = 0;
@@ -339,6 +349,7 @@ void webLoop() {
     formatBoilerTime(snapshot.boilerTime, sizeof snapshot.boilerTime);
     const String ssid = WiFi.SSID();
     snprintf(snapshot.ssid, sizeof snapshot.ssid, "%s", ssid.c_str());
+    formatWifiIp(snapshot.ipAddress);
     snapshot.wifi = true;
     snapshot.lon = lonActive();
     snapshot.lonTx = bus.canTransmit();
@@ -439,7 +450,10 @@ void draw(lgfx::LGFXBase &d){
   } else {
     textAt(d,8,136,"WiFi: ej ansluten",UI_ORANGE);
   }
-  snprintf(b,sizeof b,"SW: %s  Build: %s",BIOWIN_SW_VERSION,__DATE__);textAt(d,8,152,b,UI_WHITE);
+  char ipAddress[16];
+  formatWifiIp(ipAddress);
+  snprintf(b,sizeof b,"IP: %s",ipAddress[0]?ipAddress:"ej tilldelad");textAt(d,8,148,b,UI_WHITE);
+  snprintf(b,sizeof b,"SW: %s  Build: %s",BIOWIN_SW_VERSION,__DATE__);textAt(d,8,158,b,UI_WHITE);
   if(confirmFormat){
     textAt(d,8,168,"Raderar filer i lagringspartitionen",UI_ORANGE);
     d.fillRoundRect(5,182,151,27,5,0x7800);textAt(d,13,191,"Radera och formatera",UI_WHITE);
@@ -548,6 +562,11 @@ void otaLoop() {
 }
 
 void loop() {
+  if (web.restartDue()) {
+    if (storageOK && alarmHistory.dirty) saveAlarms();
+    ESP.restart();
+    return;
+  }
   otaLoop();
   M5.update();
   doBus();

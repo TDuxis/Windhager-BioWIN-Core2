@@ -31,7 +31,7 @@ struct MonitorData {
     const char* storageStatus;
     const char* version;
     const char* buildDate;
-    char state[24], time[9], boilerTime[9], ssid[33];
+    char state[24], time[9], boilerTime[9], ssid[33], ipAddress[16];
     bool wifi, lon, lonTx, ntp, storage, clockVerified;
     uint32_t goodFrames, badFrames, sentFrames;
     unsigned alarmCount;
