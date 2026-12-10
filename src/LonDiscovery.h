@@ -42,6 +42,13 @@ inline const ModuleProfile* moduleProfile(uint64_t program) {
     return nullptr;
 }
 
+struct ModuleBinding {
+    uint8_t address;
+    const char* name;
+    uint64_t profile;
+    int outdoorSelector, flowTargetSelector;
+};
+
 struct ModuleValue {
     uint32_t updatedAt = 0, requestedAt = 0;
     float value = NAN;
@@ -53,7 +60,18 @@ struct NodeInfo {
     uint64_t program = 0, neuron = 0;
     uint32_t frames = 0, seenAt = 0, identifiedAt = 0;
     bool statusReply = false;
+    const ModuleBinding* binding = nullptr;
     ModuleValue values[moduleValues];
+
+    const ModuleProfile* profile() const {
+        if (program) return moduleProfile(program);
+        return binding ? moduleProfile(binding->profile) : nullptr;
+    }
+
+    const char* name() const {
+        if (const auto* known = profile()) return known->name;
+        return !program && binding ? binding->name : nullptr;
+    }
 };
 
 struct Probe {
@@ -98,8 +116,9 @@ class Discovery {
             const unsigned node = 1 + slot / moduleValues;
             const unsigned point = slot % moduleValues;
             const auto& peer = nodes[node];
-            const auto* profile = moduleProfile(peer.program);
-            if (!profile || !profile->indices[point] || now - peer.seenAt >= scanInterval) continue;
+            const auto* profile = peer.profile();
+            if (!peer.frames || !profile || !profile->indices[point] ||
+                now - peer.seenAt >= scanInterval) continue;
             const auto& value = peer.values[point];
             if ((value.requestedAt && now - value.requestedAt < valueInterval) ||
                 (value.updatedAt && now - value.updatedAt < valueInterval)) continue;
@@ -126,6 +145,11 @@ public:
     const NodeInfo& node(unsigned address) const { return nodes[address]; }
     unsigned scannedThrough() const { return nextAddress - 1; }
     bool scanComplete() const { return scanStarted && !scanRunning; }
+
+    void bindModule(const ModuleBinding& binding) {
+        if (isPeer(binding.address) && binding.address != link.node)
+            nodes[binding.address].binding = &binding;
+    }
 
     void startScan() {
         if (scanRunning) return;
@@ -158,21 +182,27 @@ public:
                 peer.neuron = neuron;
             }
         }
-        if (msg.kind != Kind::FetchReply) return;
-        const auto* profile = moduleProfile(peer.program);
+        const auto* profile = peer.profile();
         if (!profile) return;
-        for (unsigned point = 0; point < moduleValues; ++point) {
-            if (!profile->indices[point] || profile->indices[point] != msg.key) continue;
-            auto& value = peer.values[point];
-            value.value = decodeModuleValue(*profile, point, msg);
-            value.updatedAt = now;
-            return;
+        unsigned point = moduleValues;
+        if (msg.kind == Kind::FetchReply) {
+            for (unsigned i = 0; i < moduleValues; ++i) {
+                if (!profile->indices[i] || profile->indices[i] != msg.key) continue;
+                point = i;
+                break;
+            }
+        } else if (msg.kind == Kind::NvUpdate && peer.binding && profile->program == peer.binding->profile) {
+            if (msg.key == peer.binding->outdoorSelector) point = 0;
+            else if (msg.key == peer.binding->flowTargetSelector) point = 2;
         }
+        if (point == moduleValues) return;
+        auto& value = peer.values[point];
+        value.value = decodeModuleValue(*profile, point, msg);
+        value.updatedAt = now;
     }
 
-    Probe next(uint32_t now) {
-        if (!scanStarted) return {};
-        if (!scanRunning) return moduleProbe(now);
+    Probe next(uint32_t now, bool moduleRequested = false) {
+        if (!scanRunning) return scanStarted || moduleRequested ? moduleProbe(now) : Probe{};
 
         // Query ID is read-only. A commissioned node may answer only when its
         // respond-to-query bit has already been enabled by a network manager.

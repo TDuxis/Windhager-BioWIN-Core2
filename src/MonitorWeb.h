@@ -24,6 +24,7 @@ class MonitorWeb {
     uint32_t parametersAt = 0;
     std::atomic<TickType_t> parameterRequestAt{0};
     std::atomic<TickType_t> heatNexusRequestAt{0};
+    std::atomic<TickType_t> moduleRequestAt{0};
     TickType_t dataAt = 0;
     portMUX_TYPE levelLock = portMUX_INITIALIZER_UNLOCKED;
     TfLunaReading level;
@@ -52,5 +53,6 @@ public:
     void updatePelletLevel(const TfLunaReading& reading);
     bool parameterViewActive() const;
     bool heatNexusActive() const;
+    bool moduleReadActive() const;
     bool takeLonScanRequest();
 };

@@ -98,7 +98,8 @@ public:
 
     template<class Fresh, class Send, class Extra = NoExtraReads>
     void poll(uint32_t now, bool busActive, const ClockStamp* reference, const Listener& listener,
-              Fresh fresh, Send send, Extra extra = {}, lon::Discovery* discovery = nullptr) {
+              Fresh fresh, Send send, Extra extra = {}, lon::Discovery* discovery = nullptr,
+              bool moduleRequested = false) {
         if (pending != Request::None && now - lastSent >= replyTimeout) expireRequest();
         if (stage == ClockStage::Queued && reference) {
             startedAt = now;
@@ -133,7 +134,7 @@ public:
             command = 0x68;
         } else {
             if (discovery && now - lastProbeAt >= 2500) {
-                const auto probe = discovery->next(now);
+                const auto probe = discovery->next(now, moduleRequested);
                 if (probe.node) {
                     if (send(frame, probe.build(frame, link, nextTransaction))) {
                         discovery->sent(probe, now);

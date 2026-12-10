@@ -265,7 +265,7 @@ void doBus() {
                        if (web.parameterViewActive()) return parameters.nextRead(start, now);
                        if (web.heatNexusActive()) return parameters.nextRead(start, now, heatnexus::pollsNv);
                        return -1;
-                   }, &lonDiscovery);
+                   }, &lonDiscovery, web.moduleReadActive());
 }
 
 const char* clockStatus() {
@@ -509,6 +509,7 @@ void setup() {
   storageStatus = startStorage();
   Serial.println(storageStatus);
   if (storageOK) loadAlarms();
+  for (const auto& module : LON_MODULES) lonDiscovery.bindModule(module);
   busOK = bus.begin();
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200, SERIAL_8N1, TF_LUNA_RX_PIN, TF_LUNA_TX_PIN);

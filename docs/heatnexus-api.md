@@ -63,7 +63,7 @@ to other controllers.
 
 Once the sweep is done, run `heatnexus.rediscover`. All heard
 peers are listed by `/api/1.0/lookup/1` and `/api/1.0/nodes` on the configured
-subnet. Enable **LON address space** in HeatNexus options for generic LON
+subnet. Enable **Read values from the LON bus** in HeatNexus options for generic LON
 devices. The gateway's read-only node-number entity may need enabling in
 Home Assistant. It helps locate modules whose type is still unknown.
 
@@ -71,7 +71,16 @@ Identified UML variants are advertised as heating circuits, with outdoor
 and flow temperatures, flow setpoint, pump and mixer signal. Identified
 B-PLM+ variants are advertised as buffers with the top sensor. These
 mappings use [Windhager XIFs in LonScan v0.4.2](https://github.com/g3gg0/LonScan/releases/tag/v0.4.2).
-The profiles are selected by exact program ID.
+An observed program ID selects the exact profile. `LON_MODULES` in `Config.h`
+also records the addresses for this installation from the
+[BioWIN 3.22 and InfoWIN 2.50 bus trace](https://www.mikrocontroller.net/topic/353671#6952926):
+2 WVF, 10 UML C1 and 90 InfoWIN. The UML C1 fallback uses the LonScan V3.51
+profile. The outdoor temperature and flow setpoint are also read passively
+from the installation’s recorded selectors, `0x00` and `0x10`. During and
+after a manual sweep, Core2 polls the UML temperatures, pump and mixer signal.
+HeatNexus requests for those values also start targeted reads without a sweep.
+The mixer value is the controller's command. `/api/lon/nodes` reports whether
+the name came from the installation configuration or an observed program ID.
 
 Bench test using release's PlatformIO environment:
 - Check http://biowin-core2.local/ and /distance before and after upload.

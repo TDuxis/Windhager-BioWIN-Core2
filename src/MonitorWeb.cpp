@@ -234,6 +234,11 @@ bool MonitorWeb::heatNexusActive() const {
     return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(300000);
 }
 
+bool MonitorWeb::moduleReadActive() const {
+    const TickType_t lastRequest = moduleRequestAt.load();
+    return lastRequest && xTaskGetTickCount() - lastRequest < pdMS_TO_TICKS(300000);
+}
+
 bool MonitorWeb::takeLonScanRequest() {
     auto expected = ScanRequest::Queued;
     return scanRequest.compare_exchange_strong(expected, ScanRequest::Running);
@@ -430,8 +435,9 @@ esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
             break;
         }
         if (!peer.frames) continue;
-        const auto* profile = lon::moduleProfile(peer.program);
-        const char* name = address == BOILER_NODE ? "BioWIN" : profile ? profile->name : "Okänd LON-nod";
+        const char* name = peer.name();
+        if (address == BOILER_NODE) name = "BioWIN";
+        const char* identity = peer.program ? "program-id" : name ? "installation" : "unknown";
         char program[17], neuron[13];
         snprintf(program, sizeof program, "%016llX", static_cast<unsigned long long>(peer.program));
         snprintf(neuron, sizeof neuron, "%012llx", static_cast<unsigned long long>(peer.neuron));
@@ -439,7 +445,8 @@ esp_err_t MonitorWeb::serveLonNodes(httpd_req_t* request) {
         const bool programAdded = entry && (peer.program
             ? cJSON_AddStringToObject(entry, "programId", program) != nullptr
             : cJSON_AddNullToObject(entry, "programId") != nullptr);
-        complete = programAdded && cJSON_AddStringToObject(entry, "name", name) &&
+        complete = programAdded && cJSON_AddStringToObject(entry, "name", name ? name : "Okänd LON-nod") &&
+            cJSON_AddStringToObject(entry, "identitySource", identity) &&
             (!peer.neuron || cJSON_AddStringToObject(entry, "neuronId", neuron)) &&
             cJSON_AddNumberToObject(entry, "nodeId", address) &&
             cJSON_AddNumberToObject(entry, "frames", peer.frames) &&
@@ -515,9 +522,10 @@ esp_err_t MonitorWeb::serveHeatNexusNodes(httpd_req_t* request, bool functions) 
             break;
         }
         if (!peer.frames) continue;
-        const auto* profile = lon::moduleProfile(peer.program);
+        const auto* profile = peer.profile();
+        const char* peerName = peer.name();
         char name[24];
-        snprintf(name, sizeof name, "%s %u", profile ? profile->name : "LON-nod", address);
+        snprintf(name, sizeof name, "%s %u", peerName ? peerName : "LON-nod", address);
         // Keep Home Assistant's device ID stable when a peer is later identified.
         const uint64_t id = ((gateway ^ 0x020000000000ULL) & 0xffffffffff00ULL) | address;
         complete = addNode(list, address, name, id, peer.program, profile ? profile->function : -1, false);
@@ -562,9 +570,10 @@ esp_err_t MonitorWeb::serveHeatNexusPeer(httpd_req_t* request, const heatnexus::
         return sendJson(request, list, added);
     }
 
-    const auto* profile = lon::moduleProfile(peer.program);
+    const auto* profile = peer.profile();
     if (!profile || profile->function < 0)
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "Not found");
+    moduleRequestAt.store(xTaskGetTickCount());
     const bool mixer = profile->function == 14;
     const auto* points = mixer ? heatnexus::mixerPoints : heatnexus::bufferPoints;
     const unsigned count = mixer ? lon::moduleValues : 1;

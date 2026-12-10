@@ -32,8 +32,9 @@ Frame session(uint8_t source, uint8_t destination, uint8_t service,
     return withCrc(frame);
 }
 
-Frame nv(uint16_t selector, std::initializer_list<uint8_t> data, bool transport = false) {
-    Frame frame = {1, uint8_t(transport ? 0x05 : 0x35), 1, 0xbc, 0, 0x54};
+Frame nv(uint16_t selector, std::initializer_list<uint8_t> data, bool transport = false,
+         uint8_t source = 60) {
+    Frame frame = {1, uint8_t(transport ? 0x05 : 0x35), 1, uint8_t(0x80 | source), 0, 0x54};
     if (transport) frame.push_back(0x11); // Unacknowledged, repeated TPDU.
     frame.push_back(0x80 | (selector >> 8));
     frame.push_back(selector & 0xff);
@@ -476,6 +477,44 @@ void testHeatNexusPeerPaths() {
     assert(!heatnexus::parsePeerPath("/api/1.0/datapoint/1/10/32", route));
 }
 
+void testInstalledModules() {
+    lon::Discovery discovery({60, 126, 0x54, 1, 1});
+    for (const auto& module : LON_MODULES) discovery.bindModule(module);
+    assert(!strcmp(discovery.node(2).name(), "WVF") && !discovery.node(2).profile());
+    assert(!strcmp(discovery.node(90).name(), "InfoWIN") && !discovery.node(90).profile());
+    const auto& uml = discovery.node(10);
+    assert(!uml.program && uml.profile() && uml.profile()->indices[4] == 37);
+    assert(!uml.frames && !discovery.next(1000).node && !discovery.next(1000, true).node);
+
+    const auto receive = [&](const Frame& frame, uint32_t now) {
+        lon::Message message;
+        assert(lon::parse(frame.data(), frame.size(), message));
+        discovery.track(message, now);
+        discovery.observe(message, now);
+    };
+    receive(nv(0x00, {0xfd, 0xd7}, false, 10), 1000);
+    receive(nv(0x10, {0x13, 0x88}, true, 10), 1100);
+    assert(uml.frames == 2 && uml.values[0].fresh(1100) && uml.values[2].fresh(1100));
+    assert(uml.values[0].value == -5.53f && uml.values[2].value == 50);
+    const auto probe = discovery.next(1100, true);
+    assert(probe.type == lon::Probe::Type::Fetch && probe.node == 10 && probe.index == 35);
+    assert(!discovery.next(1100).node && discovery.scannedThrough() == 0);
+    receive(nv(0x10, {0x07, 0xd0}, false, 2), 1200);
+    assert(uml.values[2].value == 50);
+
+    receive(session(10, 126, 0x21, {0x33, 35, 0x10, 0x68}), 1800);
+    receive(session(10, 126, 0x22, {0x33, 36, 200}), 1900);
+    receive(session(10, 126, 0x23, {0x33, 37, 0xec, 0x78}), 2000);
+    assert(uml.values[1].value == 42 && uml.values[3].value == 1 && uml.values[4].value == -25);
+
+    receive(session(10, 126, 0x24, {0x21, 1, 2, 3, 4, 5, 6, 0x9f, 0xff, 0xff,
+                                   0xaa, 0x55, 3, 5, 0x22}), 2100);
+    assert(!strcmp(uml.name(), "InfoWIN") && uml.profile()->function == -1);
+    assert(!uml.values[0].fresh(2100) && !uml.values[4].fresh(2100));
+    receive(nv(0x10, {0x13, 0x88}, true, 10), 2200);
+    assert(!uml.values[2].fresh(2200));
+}
+
 int main() {
     testExistingProtocol();
     testTrafficWithoutRequests();
@@ -489,5 +528,6 @@ int main() {
     testScreenIdle();
     testDiscovery();
     testHeatNexusPeerPaths();
+    testInstalledModules();
     std::puts("LON, clock, burner status, parameter scanning and display timeout tests passed");
 }
