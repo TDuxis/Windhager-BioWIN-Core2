@@ -31,7 +31,8 @@ int main() {
     assert(advertised == sizeof heatnexus::datapoints / sizeof *heatnexus::datapoints);
     assert(heatnexus::infoWinPhase(0x0800) == 1);
     assert(heatnexus::infoWinPhase(0x0502) == 8);
-    assert(heatnexus::infoWinPhase(0x0503) == -1);
+    assert(heatnexus::infoWinPhase(0x0503) == 8);
+    assert(heatnexus::infoWinPhase(0x0501) == -1); // Not mapped until the InfoWIN phase is confirmed.
     assert(heatnexus::infoWinPhase(-1) == -1);
 
     biowin::Parameters parameters;

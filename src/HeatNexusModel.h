@@ -101,7 +101,7 @@ inline int infoWinPhase(int burnerCode) {
         case 0x0800: return 1; // Self-test
         case 0x0100: return 3; // Standby
         case 0x0300: case 0x0301: case 0x0302: return 6; // Ignition
-        case 0x0502: return 8; // Modulation
+        case 0x0502: case 0x0503: return 8; // Modulation (0503 seen on BioWIN 3.22 at partial load)
         case 0x0611: return 17; // Burnout
         default: return -1;
     }
