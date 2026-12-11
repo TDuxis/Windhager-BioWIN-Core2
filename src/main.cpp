@@ -528,6 +528,7 @@ void setup() {
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200, SERIAL_8N1, TF_LUNA_RX_PIN, TF_LUNA_TX_PIN);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);          // stäng av modem-sleep
   WiFi.setAutoReconnect(true);
   if (WIFI_SSID[0]) WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   sntp_set_time_sync_notification_cb([](timeval*){ntpSynced.store(true);});
