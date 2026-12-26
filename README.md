@@ -70,3 +70,11 @@ Available readings depend on the installed hardware, module identification, and 
 - [HeatNexus API, datapoints, and module discovery](docs/heatnexus-api.md)
 - [LON protocol mappings, clock sync, storage, and TF-Luna wiring](docs/lon-mappings.md) (Swedish)
 - [Firmware releases and change history](https://github.com/TDuxis/Windhager-BioWIN-Core2/releases)
+
+## License
+
+Copyright (c) 2026 Thomas Nilsson.
+
+The original project code is licensed under the GNU General Public License v3.0 (GPL-3.0-only). See [LICENSE](LICENSE) for the full license text.
+
+Third-party libraries remain subject to their respective licenses.
