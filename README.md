@@ -67,6 +67,7 @@ Available readings depend on the installed hardware, module identification, and 
 
 ## Technical documentation
 
+- [How to modify the M5Stack COMMU module for BioWIN](docs/commu-modification.md)
 - [HeatNexus API, datapoints, and module discovery](docs/heatnexus-api.md)
 - [LON protocol mappings, clock sync, storage, and TF-Luna wiring](docs/lon-mappings.md) (Swedish)
 - [Firmware releases and change history](https://github.com/TDuxis/Windhager-BioWIN-Core2/releases)
